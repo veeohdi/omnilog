@@ -14,7 +14,17 @@ if ! command -v git &> /dev/null; then
     exit 1
 fi
 
-git pull
+if ! git pull; then
+    echo ""
+    echo "[ERROR] Update failed (git pull returned an error)."
+    echo "Please check your network connection or local git changes and try again."
+    exit 1
+fi
+
+chmod +x run.sh server.py update_mac_linux.sh 2>/dev/null || true
+if [ -f "deps/adb" ]; then
+    chmod +x deps/adb 2>/dev/null || true
+fi
 
 echo ""
 echo "==========================================="

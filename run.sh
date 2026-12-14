@@ -15,10 +15,22 @@ cd "$(dirname "$0")" || exit 1
 python3 server.py &
 SERVER_PID=$!
 
-# Wait for the server to actually be ready instead of guessing with a fixed
-# sleep — the first run may need to install Flask, which can take much
-# longer than a second or two.
-python3 wait_for_server.py
+# Trap Ctrl+C (SIGINT) or SIGTERM to cleanly stop the background Python server
+cleanup() {
+    echo 'Shutting down server...'
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill "$SERVER_PID" 2>/dev/null
+    fi
+    exit 0
+}
+trap cleanup INT TERM
+
+# Wait for the server to actually be ready (or abort early if server exits)
+if ! python3 wait_for_server.py "$SERVER_PID"; then
+    echo "[!] OmniLog server failed to start or exited early."
+    wait "$SERVER_PID" 2>/dev/null
+    exit 1
+fi
 
 # Open the default web browser (Ubuntu/Linux/Mac)
 if command -v xdg-open &> /dev/null; then
@@ -35,8 +47,5 @@ echo "Server PID: $SERVER_PID"
 echo "Press [Ctrl+C] in this terminal to stop the web server when you are done."
 echo ""
 
-# Trap Ctrl+C (SIGINT) to elegantly kill the background Python server
-trap "echo 'Shutting down server...'; kill $SERVER_PID; exit" INT
-
 # Keep the script running so the user can use Ctrl+C
-wait $SERVER_PID
+wait "$SERVER_PID"

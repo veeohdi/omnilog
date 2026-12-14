@@ -21,22 +21,24 @@ echo.
 
 echo Installing Python dependencies...
 python -m pip install --upgrade pip
-pip install flask
+python -m pip install flask
 echo.
-set APP_DIR=%~dp0
-set SHORTCUT_PATH=%USERPROFILE%\Desktop\OmniLog.lnk
-set VBS_SCRIPT="%TEMP%\CreateShortcut.vbs"
+set "APP_DIR=%~dp0"
+set "SHORTCUT_PATH=%USERPROFILE%\Desktop\OmniLog.lnk"
+set "VBS_SCRIPT=%TEMP%\CreateShortcut.vbs"
 
-echo Set oWS = WScript.CreateObject("WScript.Shell") > %VBS_SCRIPT%
-echo sLinkFile = "%SHORTCUT_PATH%" >> %VBS_SCRIPT%
-echo Set oLink = oWS.CreateShortcut(sLinkFile) >> %VBS_SCRIPT%
-echo oLink.TargetPath = "%APP_DIR%run.bat" >> %VBS_SCRIPT%
-echo oLink.WorkingDirectory = "%APP_DIR%" >> %VBS_SCRIPT%
-echo oLink.Description = "OmniLog Multi-OS Device Log Tool" >> %VBS_SCRIPT%
-echo oLink.Save >> %VBS_SCRIPT%
+(
+    echo Set oWS = WScript.CreateObject^("WScript.Shell"^)
+    echo sLinkFile = "%SHORTCUT_PATH%"
+    echo Set oLink = oWS.CreateShortcut^(sLinkFile^)
+    echo oLink.TargetPath = "%APP_DIR%run.bat"
+    echo oLink.WorkingDirectory = "%APP_DIR%"
+    echo oLink.Description = "OmniLog Multi-OS Device Log Tool"
+    echo oLink.Save
+) > "%VBS_SCRIPT%"
 
-cscript //nologo %VBS_SCRIPT%
-del %VBS_SCRIPT%
+cscript //nologo "%VBS_SCRIPT%"
+del "%VBS_SCRIPT%"
 
 echo Installation Complete!
 echo You can now find 'OmniLog' on your Desktop.

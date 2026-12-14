@@ -5,9 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Multi-OS Device Log Collector — capture Android and iOS device logs with one click.">
     <title>OmniLog — Multi-OS Device Log Tool</title>
+    <link rel="icon" type="image/svg+xml" href="icon.svg">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -28,7 +29,7 @@
 
             <div class="header-right">
                 <!-- OS Toggle -->
-                <div class="os-toggle" role="radiogroup">
+                <div class="os-toggle" role="radiogroup" aria-label="Target Operating System">
                     <input type="radio" id="os-android" name="os-toggle" value="android" checked>
                     <label for="os-android">Android</label>
                     <input type="radio" id="os-ios" name="os-toggle" value="ios">
@@ -68,11 +69,11 @@
                 </div>
 
                 <div class="form-group" id="target-app-group">
-                    <label for="app-filter">Target App (Optional)</label>
+                    <label for="app-filter">Target App / Keyword Filter (Optional)</label>
                     <div class="input-wrapper">
-                        <input type="text" id="app-filter" placeholder="e.g., com.example.myapp" autocomplete="off" spellcheck="false" style="border-radius: 6px;">
+                        <input type="text" id="app-filter" placeholder="e.g., com.example.myapp" autocomplete="off" spellcheck="false" style="border-radius: var(--radius-md);">
                     </div>
-                    <p class="help-text">Filters logs to only show entries matching this package name.</p>
+                    <p class="help-text" id="app-filter-help">Filters Android logs via logcat regex (<code class="inline-code">-e</code>), e.g. package name or tag.</p>
                 </div>
 
                 <div class="form-group" id="device-select-group">
@@ -95,7 +96,7 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
                 <h2>2. Action Steps</h2>
             </div>
-            
+
             <div class="card-body">
                 <div class="steps-grid">
                     <!-- Step 1 -->
@@ -107,7 +108,7 @@
                         </div>
                         <p id="step-clear-desc">Wipe previous device logs to ensure a clean capture.</p>
                         <code class="block-code" id="cmd-clear">adb logcat -c</code>
-                        <button class="btn btn-outline" id="btn-clear" aria-label="Clear device logs">
+                        <button type="button" class="btn btn-outline" id="btn-clear" aria-label="Clear device logs">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                             <span id="btn-clear-text">Clear Logs</span>
                         </button>
@@ -121,8 +122,8 @@
                             <h3>Start Recording</h3>
                         </div>
                         <p>Begin capturing logs, then reproduce your bug on the device.</p>
-                        <code class="block-code" id="cmd-start">adb logcat -v threadtime &gt; <span class="display-filename">android_bug_log.txt</span></code>
-                        <button class="btn btn-primary" id="btn-start" aria-label="Start log recording">
+                        <code class="block-code" id="cmd-start">adb logcat -v threadtime &gt; <span class="display-filename">android_bug_log</span>.txt</code>
+                        <button type="button" class="btn btn-primary" id="btn-start" aria-label="Start log recording">
                             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                             Start Recording
                         </button>
@@ -137,7 +138,7 @@
                         </div>
                         <p>Once the bug is reproduced, stop the capture and save the file.</p>
                         <code class="block-code">Ctrl + C / Stop button</code>
-                        <button class="btn btn-danger" id="btn-stop" disabled aria-label="Stop log recording">
+                        <button type="button" class="btn btn-danger" id="btn-stop" disabled aria-label="Stop log recording">
                             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/></svg>
                             Stop Recording
                         </button>
@@ -160,10 +161,10 @@
                 <h2>3. Advanced Tools</h2>
                 <span class="badge" id="advanced-badge">Android Only</span>
             </div>
-            
+
             <div class="card-body">
                 <div class="advanced-grid" id="advanced-grid">
-                    <button class="tool-card glass" id="btn-screenshot" aria-label="Take device screenshot">
+                    <button type="button" class="tool-card glass" id="btn-screenshot" aria-label="Take device screenshot">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -171,7 +172,7 @@
                         <span class="tool-label">Screenshot</span>
                         <span class="tool-desc">Capture current screen</span>
                     </button>
-                    <button class="tool-card glass" id="btn-record-start" aria-label="Start screen recording">
+                    <button type="button" class="tool-card glass" id="btn-record-start" aria-label="Start screen recording">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
@@ -179,7 +180,7 @@
                         <span class="tool-label">Screen Record</span>
                         <span class="tool-desc">Record device video</span>
                     </button>
-                    <button class="tool-card tool-card-danger glass hidden" id="btn-record-stop" aria-label="Stop screen recording">
+                    <button type="button" class="tool-card tool-card-danger glass hidden" id="btn-record-stop" aria-label="Stop screen recording">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
                             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/></svg>
@@ -187,48 +188,46 @@
                         <span class="tool-label">Stop Recording</span>
                         <span class="tool-desc" id="record-timer-desc">Save video to collected_data</span>
                     </button>
-                    <button class="tool-card glass" id="btn-meminfo" aria-label="Inspect memory usage (dumpsys meminfo)">
+                    <button type="button" class="tool-card glass" id="btn-meminfo" aria-label="Inspect memory usage (dumpsys meminfo)">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
                         </div>
-                        <div class="tool-label">Memory Monitor</div>
-                        <div class="tool-desc">Dumpsys meminfo</div>
+                        <span class="tool-label">Memory Monitor</span>
+                        <span class="tool-desc">Dumpsys meminfo</span>
                     </button>
-                    <button class="tool-card glass" id="btn-crash" aria-label="Save last crash log">
+                    <button type="button" class="tool-card glass" id="btn-crash" aria-label="Save last crash log">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                         </div>
-                        <div class="tool-label">Crash Dump</div>
-                        <div class="tool-desc">Extract fatal crashes</div>
+                        <span class="tool-label">Crash Dump</span>
+                        <span class="tool-desc">Extract fatal crashes</span>
                     </button>
-
-                    <button class="tool-card glass" id="btn-wireless">
+                    <button type="button" class="tool-card glass" id="btn-wireless">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
                         </div>
-                        <div class="tool-label">Wireless Connect</div>
-                        <div class="tool-desc">Connect via Wi-Fi IP</div>
+                        <span class="tool-label">Wireless Connect</span>
+                        <span class="tool-desc">Connect via Wi-Fi IP</span>
                     </button>
-                    <button class="tool-card glass" id="btn-file-transfer">
+                    <button type="button" class="tool-card glass" id="btn-file-transfer">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.2 15c.7-1.2 1-2.5.7-3.9-.6-2-2.4-3.5-4.4-3.5h-1.2c-.7-3-3.2-5.2-6.2-5.6-3-.3-5.9 1.3-7.3 4-1.2 2.5-1 6.5.5 8.8m8.7-1.6V21m0 0l-3-3m3 3l3-3"/></svg>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.2 15c.7-1.2 1-2.5.7-3.9-.6-2-2.4-3.5-4.4-3.5h-1.2c-.7-3-3.2-5.2-6.2-5.6-3-.3-5.9 1.3-7.3 4-1.2 2.5-1 6.5.5 8.8m8.7-1.6V21m0 0l-3-3m3 3l3-3"/></svg>
                         </div>
-                        <div class="tool-label">File Transfer</div>
-                        <div class="tool-desc">Push/Pull files</div>
+                        <span class="tool-label">File Transfer</span>
+                        <span class="tool-desc">Push/Pull files</span>
                     </button>
-                    <button class="tool-card glass" id="btn-health-check">
+                    <button type="button" class="tool-card glass" id="btn-health-check">
                         <div class="glass-bg"></div>
                         <div class="tool-icon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
                         </div>
-                        <div class="tool-label">System Health</div>
-                        <div class="tool-desc">Check connection</div>
+                        <span class="tool-label">System Health</span>
+                        <span class="tool-desc">Check connection</span>
                     </button>
-
                 </div>
             </div>
         </section>
@@ -251,26 +250,32 @@
                     <div class="search-wrapper">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                         <input type="text" id="log-search" placeholder="Filter logs…" aria-label="Filter live logs" autocomplete="off" spellcheck="false">
-                        <button id="btn-search-clear" class="search-clear hidden" aria-label="Clear search">×</button>
+                        <button type="button" id="btn-search-clear" class="search-clear hidden" aria-label="Clear search">&times;</button>
+                    </div>
+                    <div class="level-filters" id="level-filters" role="group" aria-label="Filter by log level">
+                        <button type="button" class="level-pill active" data-level="all">All</button>
+                        <button type="button" class="level-pill" data-level="error">Error</button>
+                        <button type="button" class="level-pill" data-level="warn">Warn</button>
+                        <button type="button" class="level-pill" data-level="info">Info</button>
+                        <button type="button" class="level-pill" data-level="debug">Debug</button>
                     </div>
                     <div class="terminal-actions">
-                        <button class="btn-tool" id="btn-download-sh" title="Download as shell script" aria-label="Download .sh script">
+                        <button type="button" class="btn-tool" id="btn-download-sh" title="Download as shell script" aria-label="Download .sh script">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                             .sh
                         </button>
-                        <button class="btn-tool" id="btn-copy-log" title="Copy all logs to clipboard" aria-label="Copy logs to clipboard">
+                        <button type="button" class="btn-tool" id="btn-copy-log" title="Copy all logs to clipboard" aria-label="Copy logs to clipboard">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                             Copy
                         </button>
-                        <button class="btn-tool" id="btn-clear-terminal" title="Clear terminal" aria-label="Clear terminal">
+                        <button type="button" class="btn-tool" id="btn-clear-terminal" title="Clear terminal" aria-label="Clear terminal">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>
                         </button>
                     </div>
                 </div>
             </div>
-            <div class="terminal glass" id="terminal-output" role="log" aria-label="Live log output" aria-live="off">
-                <div class="glass-bg"></div>
-                <div class="log-line sys">Ready. Waiting for user actions…</div>
+            <div class="terminal" id="terminal-output" role="log" aria-label="Live log output" aria-live="off">
+                <div class="log-line sys"><span class="sys">Ready. Waiting for user actions…</span></div>
             </div>
             <div class="terminal-footer">
                 <span id="line-count">1 line</span>
@@ -287,38 +292,38 @@
             <div class="glass-bg"></div>
             <div class="modal-header">
                 <h3 id="wireless-modal-title">Wireless Setup</h3>
-                <button class="btn-close" id="btn-wireless-close" aria-label="Close modal">&times;</button>
+                <button type="button" class="btn-close" id="btn-wireless-close" aria-label="Close modal">&times;</button>
             </div>
             <div class="modal-body">
                 <div style="display: flex; gap: 10px; margin-bottom: 1rem;">
-                    <button class="btn btn-primary" id="tab-wireless-connect" style="flex:1;">Connect</button>
-                    <button class="btn btn-outline" id="tab-wireless-pair" style="flex:1;">Pair (11+)</button>
-                    <button class="btn btn-outline" id="tab-wireless-usb" style="flex:1;">USB (≤10)</button>
+                    <button type="button" class="btn btn-primary" id="tab-wireless-connect" style="flex:1;">Connect</button>
+                    <button type="button" class="btn btn-outline" id="tab-wireless-pair" style="flex:1;">Pair (11+)</button>
+                    <button type="button" class="btn btn-outline" id="tab-wireless-usb" style="flex:1;">USB (&le;10)</button>
                 </div>
-                
+
                 <!-- Connect Section -->
                 <div id="wireless-connect-section">
                     <p class="help-text" style="margin-bottom: 1rem;">Enter your paired device's IP address and Port.</p>
                     <div class="form-group" style="margin-bottom: 1rem;">
-                        <input type="text" id="wireless-ip" aria-label="Device IP address" placeholder="192.168.1.55:5555" value="192.168." style="width: 100%; padding: 0.75rem; border-radius: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--border-default); color: var(--text-primary); font-family: monospace;">
+                        <input type="text" id="wireless-ip" aria-label="Device IP address" placeholder="192.168.1.55:5555" value="192.168.">
                     </div>
                     <div style="display: flex; gap: 0.5rem; justify-content: flex-end;">
-                        <button class="btn btn-danger" id="btn-wireless-disconnect" style="margin-right: auto;">Disconnect All</button>
-                        <button class="btn btn-primary" id="btn-wireless-connect">Connect</button>
+                        <button type="button" class="btn btn-danger" id="btn-wireless-disconnect" style="margin-right: auto;">Disconnect All</button>
+                        <button type="button" class="btn btn-primary" id="btn-wireless-connect">Connect</button>
                     </div>
                 </div>
 
                 <!-- Pair Section -->
                 <div id="wireless-pair-section" class="hidden">
-                    <p class="help-text" style="margin-bottom: 1rem;">Enter the Pairing IP:Port and Pairing Code from Developer Options > Wireless Debugging.</p>
+                    <p class="help-text" style="margin-bottom: 1rem;">Enter the Pairing IP:Port and Pairing Code from Developer Options &gt; Wireless Debugging.</p>
                     <div class="form-group" style="margin-bottom: 0.5rem;">
-                        <input type="text" id="pair-ip" placeholder="IP:Port (e.g. 192.168.1.55:40123)" style="width: 100%; padding: 0.75rem; border-radius: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--border-default); color: var(--text-primary); font-family: monospace;">
+                        <input type="text" id="pair-ip" placeholder="IP:Port (e.g. 192.168.1.55:40123)">
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
-                        <input type="text" id="pair-code" placeholder="6-digit Pairing Code" style="width: 100%; padding: 0.75rem; border-radius: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--border-default); color: var(--text-primary); font-family: monospace;">
+                        <input type="text" id="pair-code" placeholder="6-digit Pairing Code">
                     </div>
                     <div style="display: flex; gap: 0.5rem; justify-content: flex-end;">
-                        <button class="btn btn-primary" id="btn-wireless-pair-submit">Pair Device</button>
+                        <button type="button" class="btn btn-primary" id="btn-wireless-pair-submit">Pair Device</button>
                     </div>
                 </div>
 
@@ -326,46 +331,47 @@
                 <div id="wireless-usb-section" class="hidden">
                     <p class="help-text" style="margin-bottom: 1rem;">For Android 10 or older, you must connect via USB once to enable Wi-Fi mode. Click below to restart ADB in TCP mode.</p>
                     <div style="display: flex; gap: 0.5rem; justify-content: center; margin-bottom: 1rem;">
-                        <button class="btn btn-primary" id="btn-wireless-tcpip" style="width: 100%;">Enable TCP Mode (USB Required)</button>
+                        <button type="button" class="btn btn-primary" id="btn-wireless-tcpip" style="width: 100%;">Enable TCP Mode (USB Required)</button>
                     </div>
                     <p class="help-text" style="text-align: center; font-size: 0.8rem;">Once successful, unplug the USB and use the Connect tab.</p>
                 </div>
             </div>
         </div>
     </div>
+
     <!-- File Transfer Modal -->
     <div id="file-transfer-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="file-transfer-title">
         <div class="modal-content glass" style="max-width: 600px;">
             <div class="glass-bg"></div>
             <div class="modal-header">
                 <h3 id="file-transfer-title">ADB File Transfer</h3>
-                <button class="btn-close" id="btn-file-transfer-close" aria-label="Close modal">&times;</button>
+                <button type="button" class="btn-close" id="btn-file-transfer-close" aria-label="Close modal">&times;</button>
             </div>
             <div class="modal-body">
                 <div style="display: flex; gap: 10px; margin-bottom: 1rem;">
-                    <button class="btn btn-primary" id="tab-push" style="flex:1;">Push to Phone</button>
-                    <button class="btn btn-outline" id="tab-pull" style="flex:1;">Pull from Phone</button>
+                    <button type="button" class="btn btn-primary" id="tab-push" style="flex:1;">Push to Phone</button>
+                    <button type="button" class="btn btn-outline" id="tab-pull" style="flex:1;">Pull from Phone</button>
                 </div>
-                
+
                 <div id="file-push-section">
-                    <p class="help-text">Drag & drop a file to push to <code>/sdcard/Download/</code></p>
+                    <p class="help-text" style="margin-bottom: 0.75rem;">Drag &amp; drop files to push to <code class="inline-code">/sdcard/Download/</code></p>
                     <div class="file-drop-zone" id="file-drop-zone">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:48px; height:48px; color:var(--accent); margin-bottom:10px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                        <p>Drop file here or click to upload</p>
-                        <input type="file" id="file-input" style="display:none;">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:48px; height:48px; color:var(--accent-active); margin-bottom:10px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                        <p>Drop files here or click to upload</p>
+                        <input type="file" id="file-input" multiple style="display:none;">
                     </div>
                 </div>
 
                 <div id="file-pull-section" class="hidden">
-                    <div class="form-group" style="display:flex; gap:10px; margin-bottom:0.75rem;">
-                        <input type="text" id="pull-path" value="/sdcard/Download/" style="flex:1; padding: 0.5rem; border-radius: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--border-default); color: var(--text-primary); font-family: monospace;">
-                        <button class="btn btn-outline" id="btn-pull-list">Refresh</button>
+                    <div class="form-group modal-inline-row" style="display:flex; gap:10px; margin-bottom:0.75rem; margin-top:0;">
+                        <input type="text" id="pull-path" value="/sdcard/Download/" style="flex:1;">
+                        <button type="button" class="btn btn-outline" id="btn-pull-list">Refresh</button>
                     </div>
                     <div style="display:flex; gap:8px; margin-bottom:0.75rem; align-items:center;">
-                        <button class="btn btn-outline" id="btn-pull-up" style="width:auto; padding: 0.4rem 0.8rem; font-size: 0.8rem;" aria-label="Go to parent folder">
+                        <button type="button" class="btn btn-outline" id="btn-pull-up" style="width:auto; padding: 0.4rem 0.8rem; font-size: 0.8rem;" aria-label="Go to parent folder">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px; height:14px;"><polyline points="15 18 9 12 15 6"></polyline></svg> Up
                         </button>
-                        <button class="btn btn-outline" id="btn-pull-home" style="width:auto; padding: 0.4rem 0.8rem; font-size: 0.8rem;" aria-label="Go to downloads home">
+                        <button type="button" class="btn btn-outline" id="btn-pull-home" style="width:auto; padding: 0.4rem 0.8rem; font-size: 0.8rem;" aria-label="Go to downloads home">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px; height:14px;"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg> Home
                         </button>
                         <span id="pull-breadcrumbs" style="font-size:0.78rem; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; margin-left:5px;">/sdcard/Download/</span>
@@ -384,22 +390,22 @@
             <div class="glass-bg"></div>
             <div class="modal-header">
                 <h3 id="meminfo-title">Android Memory Monitor (dumpsys meminfo)</h3>
-                <button class="btn-close" id="btn-meminfo-close" aria-label="Close modal">&times;</button>
+                <button type="button" class="btn-close" id="btn-meminfo-close" aria-label="Close modal">&times;</button>
             </div>
             <div class="modal-body">
                 <p class="help-text" style="margin-bottom: 0.75rem;">
                     Capture instantaneous or periodic memory usage (RAM, Native Heap, Dalvik Heap, PSS) for a specific app or the entire system.
                 </p>
-                <div style="display: flex; gap: 10px; margin-bottom: 0.75rem;">
-                    <input type="text" id="meminfo-package" placeholder="Package name (e.g. com.google.android.youtube.tv)" style="flex: 1; padding: 0.65rem 0.85rem; border-radius: 6px; background: rgba(0,0,0,0.25); border: 1px solid var(--border-default); color: var(--text-primary); font-family: monospace; font-size: 0.85rem;">
-                    <button class="btn btn-primary" id="btn-meminfo-snapshot">Snapshot Now</button>
-                    <button class="btn btn-outline" id="btn-meminfo-poll-toggle">Start Polling (5s)</button>
+                <div class="modal-inline-row" style="display: flex; gap: 10px; margin-bottom: 0.75rem;">
+                    <input type="text" id="meminfo-package" placeholder="Package name (e.g. com.google.android.youtube.tv)" style="flex: 1;">
+                    <button type="button" class="btn btn-primary" id="btn-meminfo-snapshot">Snapshot Now</button>
+                    <button type="button" class="btn btn-outline" id="btn-meminfo-poll-toggle">Start Polling (5s)</button>
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
                     <span style="font-size: 0.75rem; color: var(--text-muted);" id="meminfo-status-text">Ready. Snapshots automatically save to collected_data.</span>
-                    <button class="btn btn-outline" id="btn-meminfo-clear" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;">Clear View</button>
+                    <button type="button" class="btn btn-outline" id="btn-meminfo-clear" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;">Clear View</button>
                 </div>
-                <pre id="meminfo-output" style="background: rgba(0,0,0,0.4); border: 1px solid var(--border-default); border-radius: 6px; padding: 0.75rem; max-height: 320px; overflow-y: auto; font-family: monospace; font-size: 0.78rem; color: #cbd5e1; white-space: pre-wrap; word-break: break-all; margin: 0;">Click "Snapshot Now" to inspect memory info.</pre>
+                <pre id="meminfo-output" style="background: rgba(0,0,0,0.4); border: 1px solid var(--border-default); border-radius: 6px; padding: 0.75rem; max-height: 320px; overflow-y: auto; font-family: var(--font-mono); font-size: 0.78rem; color: #cbd5e1; white-space: pre-wrap; word-break: break-all; margin: 0;">Click "Snapshot Now" to inspect memory info.</pre>
             </div>
         </div>
     </div>

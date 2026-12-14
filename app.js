@@ -5,12 +5,13 @@
 document.addEventListener('DOMContentLoaded', () => {
 
     // ── DOM refs ────────────────────────────────────
-    const $  = (id) => document.getElementById(id);
+    const $ = (id) => document.getElementById(id);
 
     const filenameInput   = $('log-filename');
-    const appTitle        = $('app-title');
     const appSubtitle     = $('app-subtitle');
     const prereqContent   = $('prereq-content');
+    const appFilterInput  = $('app-filter');
+    const appFilterHelp   = $('app-filter-help');
     const cmdClear        = $('cmd-clear');
     const cmdStart        = $('cmd-start');
     const stepClearDesc   = $('step-clear-desc');
@@ -39,18 +40,35 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnHealthCheck  = $('btn-health-check');
     const advancedBadge   = $('advanced-badge');
 
-    // ── State ────────────────────────────────────────
-    let isRecording  = false;
-    let logBuffer    = [];
-    let eventSource  = null;
-    let currentOS    = 'android';
-    let searchTerm   = '';
-    let scrollTimer  = null;
-    let currentDevice = '';
-
     const deviceSelectGroup = $('device-select-group');
     const deviceSelect      = $('device-select');
     const btnRefreshDevices = $('btn-refresh-devices');
+    const levelFilters      = $('level-filters');
+
+    const btnWireless     = $('btn-wireless');
+    const btnFileTransfer = $('btn-file-transfer');
+    const btnMeminfo      = $('btn-meminfo');
+
+    // ── Per-tab client ID for multi-tab heartbeat tracking ──
+    const clientId = (window.crypto && typeof window.crypto.randomUUID === 'function')
+        ? window.crypto.randomUUID()
+        : `tab_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+    // ── State ────────────────────────────────────────
+    const MAX_LOG_BUFFER = 20000;
+    const MAX_TERMINAL_LINES = 800;
+
+    let isRecording       = false;
+    let isScreenRecording = false;
+    let logBuffer         = [];
+    let eventSource       = null;
+    let currentOS         = 'android';
+    let searchTerm        = '';
+    let activeLevelFilter = 'all';
+    let scrollTimer       = null;
+    let statusResetTimer  = null;
+    let currentDevice     = '';
+    let isUploading       = false;
 
     // ── Utility: escape HTML to prevent XSS ─────────
     function escapeHtml(str) {
@@ -63,11 +81,28 @@ document.addEventListener('DOMContentLoaded', () => {
             .replace(/'/g, '&#39;');
     }
 
+    // ── Utility: safe JSON fetch wrapper ────────────
+    async function apiFetch(url, options = {}) {
+        const res = await fetch(url, options);
+        const contentType = res.headers.get('content-type') || '';
+        let data = null;
+        if (contentType.includes('application/json')) {
+            data = await res.json();
+        } else {
+            const rawText = await res.text();
+            data = {
+                status: 'error',
+                message: `Server returned HTTP ${res.status}: ${rawText.slice(0, 120)}`
+            };
+        }
+        return { ok: res.ok, status: res.status, data };
+    }
+
     // ── Utility: clean filename ──────────────────────
     function getCleanFilename() {
         let name = filenameInput.value.trim();
         if (!name) name = 'bug_log';
-        // Match server-side sanitisation
+        if (name.endsWith('.txt')) name = name.slice(0, -4);
         name = name.replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
         if (!name) name = 'bug_log';
         if (name.length > 64) name = name.slice(0, 64);
@@ -110,33 +145,39 @@ document.addEventListener('DOMContentLoaded', () => {
     filenameInput.addEventListener('input', () => {
         const name = getCleanFilename();
         document.querySelectorAll('.display-filename').forEach(el => el.textContent = name);
-        // Reflect the sanitised name live in cmdStart
         updateCmdStart(name);
     });
 
     function updateCmdStart(name) {
         if (currentOS === 'ios') {
-            cmdStart.innerHTML = `idevicesyslog &gt; <span class="display-filename">${escapeHtml(name)}</span>`;
+            cmdStart.innerHTML = `idevicesyslog &gt; <span class="display-filename">${escapeHtml(name)}</span>.txt`;
         } else {
-            cmdStart.innerHTML = `adb logcat -v threadtime &gt; <span class="display-filename">${escapeHtml(name)}</span>`;
+            cmdStart.innerHTML = `adb logcat -v threadtime &gt; <span class="display-filename">${escapeHtml(name)}</span>.txt`;
         }
     }
-
 
     // ── OS Toggle ────────────────────────────────────
     document.querySelectorAll('input[name="os-toggle"]').forEach(radio => {
         radio.addEventListener('change', (e) => {
+            if (isRecording || isScreenRecording) {
+                const prevRadio = document.querySelector(`input[name="os-toggle"][value="${currentOS}"]`);
+                if (prevRadio) prevRadio.checked = true;
+                showToast('Stop active recording before switching OS.', 'warn');
+                return;
+            }
+
             currentOS = e.target.value;
             document.documentElement.dataset.os = currentOS;
-            
+
             const name = getCleanFilename();
 
             if (currentOS === 'ios') {
                 if (appSubtitle) appSubtitle.textContent = 'iOS Log Mode';
                 if (prereqContent) prereqContent.innerHTML = '<strong>Requirement:</strong> Install libimobiledevice for iOS support: <code class="inline-code">sudo apt-get install libimobiledevice-utils</code>';
+                if (appFilterHelp) appFilterHelp.textContent = 'Filters iOS syslog lines containing this keyword or process name.';
                 if (cmdClear) cmdClear.textContent = 'Not required for iOS';
                 if (stepClearDesc) stepClearDesc.textContent = 'iOS streams live logs and does not require manual clearing.';
-                if (btnClearText) btnClearText.textContent  = 'Not needed';
+                if (btnClearText) btnClearText.textContent = 'Not needed';
                 if (btnClear) btnClear.disabled = true;
                 if (stepClear) setStepDisabled(stepClear);
 
@@ -146,22 +187,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (btnRecordStart) btnRecordStart.classList.add('hidden');
                 if (btnRecordStop) btnRecordStop.classList.add('hidden');
                 if (btnCrash) btnCrash.classList.add('hidden');
-                if (advancedBadge) advancedBadge.textContent = 'iOS: screenshot only';
+                if (btnWireless) btnWireless.classList.add('hidden');
+                if (btnFileTransfer) btnFileTransfer.classList.add('hidden');
+                if (btnMeminfo) btnMeminfo.classList.add('hidden');
+                if (advancedBadge) advancedBadge.textContent = 'iOS: screenshot & health';
                 if (deviceSelectGroup) deviceSelectGroup.classList.add('hidden');
             } else {
                 if (appSubtitle) appSubtitle.textContent = 'Android Log Mode';
-                if (prereqContent) prereqContent.innerHTML = '<strong>Requirement:</strong> ADB is bundled — no install needed. For iOS, run: <code class="inline-code">sudo apt-get install libimobiledevice-utils</code>';
+                if (prereqContent) prereqContent.innerHTML = '<strong>Requirement:</strong> ADB is bundled — no install needed for Android. For iOS, run: <code class="inline-code">sudo apt-get install libimobiledevice-utils</code>';
+                if (appFilterHelp) appFilterHelp.innerHTML = 'Filters Android logs via logcat regex (<code class="inline-code">-e</code>), e.g. package name or tag.';
                 if (cmdClear) cmdClear.textContent = 'adb logcat -c';
                 if (stepClearDesc) stepClearDesc.textContent = 'Wipe previous device logs to ensure a clean capture.';
-                if (btnClearText) btnClearText.textContent  = 'Clear Logs';
+                if (btnClearText) btnClearText.textContent = 'Clear Logs';
                 if (btnClear) btnClear.disabled = false;
                 if (stepClear) setStepIdle(stepClear);
 
                 updateCmdStart(name);
 
-                // Show Android-only tools
+                // Restore Android-only tools
                 if (btnRecordStart) btnRecordStart.classList.remove('hidden');
                 if (btnCrash) btnCrash.classList.remove('hidden');
+                if (btnWireless) btnWireless.classList.remove('hidden');
+                if (btnFileTransfer) btnFileTransfer.classList.remove('hidden');
+                if (btnMeminfo) btnMeminfo.classList.remove('hidden');
                 if (advancedBadge) advancedBadge.textContent = 'Android Only';
                 if (deviceSelectGroup) deviceSelectGroup.classList.remove('hidden');
             }
@@ -169,14 +217,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // ── Device picker (multi-device support) ─────────
-    // Without this, every adb call implicitly targets "the" device and fails
-    // with "more than one device/emulator" as soon as a tester has two
-    // devices or an emulator connected at once.
     async function refreshDevices() {
         if (!deviceSelect) return;
         try {
-            const res = await fetch('/api/devices');
-            const data = await res.json();
+            const { data } = await apiFetch('/api/devices');
             const devices = (data.status === 'success' && Array.isArray(data.devices)) ? data.devices : [];
 
             const previous = currentDevice;
@@ -200,8 +244,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 deviceSelect.appendChild(opt);
             });
 
-            // Keep the previous selection if it's still connected, otherwise
-            // default to the first device in the list.
             if (previous && devices.some(d => d.serial === previous)) {
                 deviceSelect.value = previous;
                 currentDevice = previous;
@@ -210,7 +252,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 currentDevice = devices[0].serial;
             }
         } catch (e) {
-            // Leave whatever was last shown — a stale list beats wiping the UI on a transient error
+            // Keep stale list on transient error
         }
     }
 
@@ -224,8 +266,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Terminal helpers ─────────────────────────────
     function updateLineCount() {
-        const n = terminalOutput.children.length;
-        lineCount.textContent = `${n} line${n !== 1 ? 's' : ''}`;
+        const visible = terminalOutput.querySelectorAll('.log-line:not(.hidden-filter)').length;
+        const total = terminalOutput.querySelectorAll('.log-line').length;
+        if (activeLevelFilter === 'all') {
+            lineCount.textContent = `${total} line${total !== 1 ? 's' : ''}`;
+        } else {
+            lineCount.textContent = `${visible} / ${total} lines`;
+        }
+    }
+
+    function matchesLevelFilter(type) {
+        if (activeLevelFilter === 'all') return true;
+        if (activeLevelFilter === 'error') return type === 'error' || type === 'fatal';
+        return type === activeLevelFilter;
     }
 
     function highlightText(rawText, term) {
@@ -241,36 +294,66 @@ document.addEventListener('DOMContentLoaded', () => {
         }).join('');
     }
 
-    function logToTerminal(message, type = 'sys') {
+    function refreshSearchMatchCount() {
+        if (!searchTerm) {
+            matchCount.classList.add('hidden');
+            return;
+        }
+        let hits = 0;
+        const lowerTerm = searchTerm.toLowerCase();
+        for (const div of terminalOutput.querySelectorAll('.log-line:not(.hidden-filter)')) {
+            const raw = div.getAttribute('data-raw') || div.textContent || '';
+            if (raw.toLowerCase().includes(lowerTerm)) {
+                hits++;
+            }
+        }
+        matchCount.textContent = `${hits} match${hits !== 1 ? 'es' : ''}`;
+        matchCount.classList.remove('hidden');
+    }
+
+    function logToTerminal(message, type = 'sys', { isDeviceLog = false } = {}) {
+        const isNearBottom = (terminalOutput.scrollHeight - terminalOutput.scrollTop - terminalOutput.clientHeight) < 40;
+
         const div = document.createElement('div');
-        div.className = `log-line`;
+        div.className = `log-line ${type}`;
+        div.dataset.level = type;
         div.setAttribute('data-raw', message);
-        
+        if (!matchesLevelFilter(type)) {
+            div.classList.add('hidden-filter');
+        }
+
         const innerContent = highlightText(message, searchTerm);
         div.innerHTML = `<span class="${type}">${innerContent}</span>`;
         terminalOutput.appendChild(div);
 
         // Keep DOM lean: max 800 lines
-        while (terminalOutput.children.length > 800) {
+        while (terminalOutput.children.length > MAX_TERMINAL_LINES) {
             terminalOutput.removeChild(terminalOutput.firstChild);
         }
 
         updateLineCount();
+        if (searchTerm) {
+            refreshSearchMatchCount();
+        }
 
-        // Debounced auto-scroll
-        if (!scrollTimer) {
+        // Smart auto-scroll: only scroll if user was already at/near the bottom
+        if (isNearBottom && !scrollTimer) {
             scrollTimer = requestAnimationFrame(() => {
                 terminalOutput.scrollTop = terminalOutput.scrollHeight;
                 scrollTimer = null;
             });
         }
 
-        if (type !== 'sys') logBuffer.push(message);
+        if (isDeviceLog) {
+            logBuffer.push(message);
+            if (logBuffer.length > MAX_LOG_BUFFER) {
+                logBuffer.shift();
+            }
+        }
     }
 
     // ── Log level colorizer (handles Android V/D/I/W/E/F) ──
     function parseLogLine(line) {
-        // Android logcat threadtime format: "MM-DD HH:MM:SS PID TID LEVEL TAG: msg"
         const lvlMatch = line.match(/^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s/);
         if (lvlMatch) {
             const lvl = lvlMatch[1];
@@ -280,11 +363,30 @@ document.addEventListener('DOMContentLoaded', () => {
             if (lvl === 'D') return 'debug';
             if (lvl === 'V') return 'verbose';
         }
-        // Fallbacks for iOS / generic patterns
-        if (line.includes(' E ') || line.toLowerCase().includes('error') || line.toLowerCase().includes('fatal')) return 'error';
-        if (line.includes(' W ') || line.toLowerCase().includes('warn')) return 'warn';
+        const lower = line.toLowerCase();
+        if (line.includes(' F ') || lower.includes('fatal')) return 'fatal';
+        if (line.includes(' E ') || lower.includes('error')) return 'error';
+        if (line.includes(' W ') || lower.includes('warn')) return 'warn';
         if (line.includes(' D ')) return 'debug';
         return 'info';
+    }
+
+    // ── Level filter pills ───────────────────────────
+    if (levelFilters) {
+        levelFilters.addEventListener('click', (e) => {
+            const pill = e.target.closest('.level-pill');
+            if (!pill) return;
+            activeLevelFilter = pill.dataset.level || 'all';
+            levelFilters.querySelectorAll('.level-pill').forEach(p => p.classList.remove('active'));
+            pill.classList.add('active');
+
+            for (const div of terminalOutput.querySelectorAll('.log-line')) {
+                const lvl = div.dataset.level || 'sys';
+                div.classList.toggle('hidden-filter', !matchesLevelFilter(lvl));
+            }
+            updateLineCount();
+            refreshSearchMatchCount();
+        });
     }
 
     // ── Live search ──────────────────────────────────
@@ -292,18 +394,13 @@ document.addEventListener('DOMContentLoaded', () => {
         searchTerm = e.target.value.trim();
         searchClear.classList.toggle('hidden', !e.target.value);
 
-        let hits = 0;
-        for (const div of terminalOutput.children) {
+        for (const div of terminalOutput.querySelectorAll('.log-line')) {
             const typeSpan = div.querySelector('span');
             const raw = div.getAttribute('data-raw') || (typeSpan ? typeSpan.textContent : div.textContent);
             if (!div.hasAttribute('data-raw')) {
                 div.setAttribute('data-raw', raw);
             }
-            
-            if (searchTerm && raw.toLowerCase().includes(searchTerm.toLowerCase())) {
-                hits++;
-            }
-            
+
             const innerContent = highlightText(raw, searchTerm);
             if (typeSpan) {
                 typeSpan.innerHTML = innerContent;
@@ -312,12 +409,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        if (searchTerm) {
-            matchCount.textContent = `${hits} match${hits !== 1 ? 'es' : ''}`;
-            matchCount.classList.remove('hidden');
-        } else {
-            matchCount.classList.add('hidden');
-        }
+        refreshSearchMatchCount();
     });
 
     searchClear.addEventListener('click', () => {
@@ -332,6 +424,7 @@ document.addEventListener('DOMContentLoaded', () => {
         logBuffer = [];
         updateLineCount();
         logToTerminal('Terminal cleared.', 'sys');
+        refreshSearchMatchCount();
     });
 
     // ── Copy log ─────────────────────────────────────
@@ -344,7 +437,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 showToast('Clipboard access denied by browser.', 'error');
             });
         } else {
-            // Fallback for non-secure contexts (plain HTTP over LAN)
             const ta = document.createElement('textarea');
             ta.value = logBuffer.join('\n');
             document.body.appendChild(ta);
@@ -357,7 +449,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Download .sh script ──────────────────────────
     btnDownloadSh.addEventListener('click', () => {
-        const filename = getCleanFilename();
+        const baseName = getCleanFilename();
+        const filename = `${baseName}.txt`;
+        const appFilter = appFilterInput ? appFilterInput.value.trim() : '';
+        const serialFlag = currentDevice ? ` -s "${currentDevice}"` : '';
         let script = '';
         if (currentOS === 'ios') {
             script = `#!/usr/bin/env bash
@@ -367,10 +462,11 @@ if ! command -v idevicesyslog &>/dev/null; then
     exit 1
 fi
 echo "Recording to ${filename}... Press Ctrl+C when done."
-idevicesyslog > "${filename}"
+${appFilter ? `idevicesyslog | grep -i "${appFilter.replace(/"/g, '\\"')}" > "${filename}"` : `idevicesyslog > "${filename}"`}
 echo "Saved to ${filename}"
 `;
         } else {
+            const filterFlag = appFilter ? ` -e "${appFilter.replace(/"/g, '\\"')}"` : '';
             script = `#!/usr/bin/env bash
 echo "=== OmniLog — Android ==="
 if ! command -v adb &>/dev/null; then
@@ -378,9 +474,9 @@ if ! command -v adb &>/dev/null; then
     exit 1
 fi
 echo "Clearing old logs..."
-adb logcat -c
+adb${serialFlag} logcat -c
 echo "Recording to ${filename}... Press Ctrl+C when done."
-adb logcat -v threadtime > "${filename}"
+adb${serialFlag} logcat -v threadtime${filterFlag} > "${filename}"
 echo "Saved to ${filename}"
 `;
         }
@@ -402,8 +498,11 @@ echo "Saved to ${filename}"
         logToTerminal('> adb logcat -c', 'sys');
 
         try {
-            const res  = await fetch('/api/clear', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ os: currentOS, device: currentDevice }) });
-            const data = await res.json();
+            const { data } = await apiFetch('/api/clear', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ os: currentOS, device: currentDevice })
+            });
 
             if (data.status === 'success') {
                 setStepDone(stepClear);
@@ -426,33 +525,37 @@ echo "Saved to ${filename}"
     // ── Start logging API ────────────────────────────
     btnStart.addEventListener('click', async () => {
         const filename = getCleanFilename();
+        if (statusResetTimer) {
+            clearTimeout(statusResetTimer);
+            statusResetTimer = null;
+        }
 
         btnStart.disabled = true;
         btnClear.disabled = true;
-        btnStop.disabled  = false;
+        btnStop.disabled  = true;
         setStepActive(stepStart);
         setStepDisabled(stepClear);
 
-        const appFilterEl = document.getElementById('app-filter');
-        const appFilter = appFilterEl ? appFilterEl.value.trim() : '';
+        const appFilter = appFilterInput ? appFilterInput.value.trim() : '';
 
         if (currentOS === 'ios') {
-            logToTerminal(`> idevicesyslog > ${filename}`, 'sys');
+            const filterText = appFilter ? ` | filter: ${appFilter}` : '';
+            logToTerminal(`> idevicesyslog${filterText} > ${filename}.txt`, 'sys');
         } else {
             const filterText = appFilter ? ` | filter: ${appFilter}` : '';
-            logToTerminal(`> adb logcat -v threadtime${filterText} > ${filename}`, 'sys');
+            logToTerminal(`> adb logcat -v threadtime${filterText} > ${filename}.txt`, 'sys');
         }
 
         try {
-            const res  = await fetch('/api/start', { 
-                method: 'POST', 
-                headers: {'Content-Type':'application/json'}, 
-                body: JSON.stringify({ filename, os: currentOS, app_filter: appFilter, device: currentDevice }) 
+            const { data } = await apiFetch('/api/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename, os: currentOS, app_filter: appFilter, device: currentDevice })
             });
-            const data = await res.json();
 
             if (data.status === 'success') {
                 isRecording = true;
+                btnStop.disabled = false;
                 setStepDone(stepStart);
                 setStepActive(stepStop);
                 recordingBar.classList.remove('hidden');
@@ -460,24 +563,32 @@ echo "Saved to ${filename}"
 
                 showToast('Recording started — reproduce your bug now!', 'info', 5000);
 
-                // Clear log buffer for fresh session
                 logBuffer = [];
 
-                // Start SSE stream
                 if (eventSource) eventSource.close();
                 eventSource = new EventSource('/api/stream');
                 eventSource.onmessage = (event) => {
-                    if (event.data && !event.data.startsWith('[SYS]')) {
-                        logToTerminal(event.data, parseLogLine(event.data));
-                    } else if (event.data && event.data.startsWith('[SYS]')) {
-                        logToTerminal(event.data.slice(6), 'sys');
+                    if (!event.data) return;
+                    if (event.data.startsWith('[SYS]')) {
+                        const sysMsg = event.data.slice(6);
+                        logToTerminal(sysMsg, 'sys');
+                        if (sysMsg.includes('Log process ended') && isRecording) {
+                            isRecording = false;
+                            if (eventSource) { eventSource.close(); eventSource = null; }
+                            resetUI();
+                            showToast('Device log stream ended unexpectedly.', 'warn', 4000);
+                        }
+                    } else {
+                        logToTerminal(event.data, parseLogLine(event.data), { isDeviceLog: true });
                     }
                 };
                 eventSource.onerror = () => {
-                    // SSE connection drop — close to prevent infinite reconnect
                     if (eventSource) { eventSource.close(); eventSource = null; }
                     if (isRecording) {
+                        isRecording = false;
                         logToTerminal('[Stream disconnected]', 'sys');
+                        resetUI();
+                        showToast('Log stream disconnected.', 'warn');
                     }
                 };
             } else {
@@ -505,14 +616,24 @@ echo "Saved to ${filename}"
 
         if (!forceUIReset) {
             try {
-                await fetch('/api/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
-                setStepDone(stepStop);
+                await apiFetch('/api/stop', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}'
+                });
+                resetUI({ keepStatus: true, keepStepDone: true });
                 setStatus('success', 'Saved');
-                logToTerminal(`Log saved to collected_data/${filename}`, 'success');
-                showToast(`Saved to collected_data/${filename}`, 'success', 5000);
+                logToTerminal(`Log saved to collected_data/${filename}/`, 'success');
+                showToast(`Saved to collected_data/${filename}/`, 'success', 5000);
 
-                // Auto-reset status after a few seconds
-                setTimeout(() => setStatus('idle', 'Idle'), 4000);
+                statusResetTimer = setTimeout(() => {
+                    statusResetTimer = null;
+                    if (!isRecording) {
+                        setStatus('idle', 'Idle');
+                        setStepIdle(stepStop);
+                    }
+                }, 4000);
+                return;
             } catch (e) {
                 logToTerminal(`Error stopping: ${e.message}`, 'error');
                 showToast(`Stop failed: ${e.message}`, 'error');
@@ -521,15 +642,19 @@ echo "Saved to ${filename}"
         resetUI();
     }
 
-    function resetUI() {
+    function resetUI({ keepStatus = false, keepStepDone = false } = {}) {
         btnStart.disabled = false;
         btnStop.disabled  = true;
         if (currentOS !== 'ios') btnClear.disabled = false;
         recordingBar.classList.add('hidden');
         setStepIdle(stepStart);
-        setStepIdle(stepStop);
+        if (keepStepDone) {
+            setStepDone(stepStop);
+        } else {
+            setStepIdle(stepStop);
+        }
         if (currentOS !== 'ios') setStepIdle(stepClear);
-        setStatus('idle', 'Idle');
+        if (!keepStatus) setStatus('idle', 'Idle');
     }
 
     btnStop.addEventListener('click', () => stopLogging());
@@ -537,7 +662,6 @@ echo "Saved to ${filename}"
     // Ctrl+C shortcut
     document.addEventListener('keydown', (e) => {
         if (e.ctrlKey && (e.key === 'c' || e.key === 'C') && isRecording) {
-            // Only intercept if user isn't trying to copy selected text
             if (!window.getSelection().toString()) {
                 e.preventDefault();
                 stopLogging();
@@ -545,11 +669,26 @@ echo "Saved to ${filename}"
         }
     });
 
-    // Escape key closes any open modal
+    // ── Modal Management ─────────────────────────────
+    let stopMeminfoPollingFn = () => {};
+
+    function closeAllModals() {
+        document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(m => m.classList.add('hidden'));
+        stopMeminfoPollingFn();
+    }
+
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
-            document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(m => m.classList.add('hidden'));
+            closeAllModals();
         }
+    });
+
+    document.querySelectorAll('.modal-overlay').forEach(overlay => {
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) {
+                closeAllModals();
+            }
+        });
     });
 
     // ── Advanced: Screenshot ─────────────────────────
@@ -558,8 +697,11 @@ echo "Saved to ${filename}"
         logToTerminal(`> ${currentOS === 'ios' ? 'idevicescreenshot' : 'adb exec-out screencap -p'} screenshot.png`, 'sys');
         try {
             const filename = getCleanFilename();
-            const res  = await fetch('/api/screenshot', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ filename, os: currentOS, device: currentDevice }) });
-            const data = await res.json();
+            const { data } = await apiFetch('/api/screenshot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename, os: currentOS, device: currentDevice })
+            });
             if (data.status === 'success') {
                 logToTerminal(data.message, 'success');
                 showToast(data.message, 'success');
@@ -567,7 +709,7 @@ echo "Saved to ${filename}"
                 logToTerminal(`Screenshot Error: ${data.message}`, 'error');
                 showToast(`Screenshot failed: ${data.message}`, 'error');
             }
-        } catch(e) {
+        } catch (e) {
             logToTerminal(`Error: ${e.message}`, 'error');
             showToast('Server error during screenshot.', 'error');
         } finally {
@@ -597,21 +739,26 @@ echo "Saved to ${filename}"
         recordTimerInterval = null;
         if (recordTimerDesc) recordTimerDesc.textContent = 'Save video to collected_data';
     }
+
     btnRecordStart.addEventListener('click', async () => {
         btnRecordStart.disabled = true;
         logToTerminal('> adb shell screenrecord /sdcard/bug_record.mp4', 'sys');
         try {
             const filename = getCleanFilename();
-            const res  = await fetch('/api/record/start', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ filename, os: currentOS, device: currentDevice }) });
-            const data = await res.json();
+            const { data } = await apiFetch('/api/record/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename, os: currentOS, device: currentDevice })
+            });
             if (data.status === 'success') {
+                isScreenRecording = true;
                 logToTerminal('Screen recording started on device.', 'sys');
                 showToast('Screen recording — tap Stop when done.', 'info');
-                
+
                 recordStartTime = Date.now();
                 updateRecordTimer();
                 recordTimerInterval = setInterval(updateRecordTimer, 1000);
-                
+
                 btnRecordStart.classList.add('hidden');
                 btnRecordStop.classList.remove('hidden');
                 btnRecordStop.disabled = false;
@@ -620,7 +767,7 @@ echo "Saved to ${filename}"
                 showToast(`Record failed: ${data.message}`, 'error');
                 btnRecordStart.disabled = false;
             }
-        } catch(e) {
+        } catch (e) {
             logToTerminal(`Error: ${e.message}`, 'error');
             showToast('Server error starting recording.', 'error');
             btnRecordStart.disabled = false;
@@ -632,8 +779,11 @@ echo "Saved to ${filename}"
         logToTerminal('Stopping screen record and pulling video...', 'sys');
         try {
             const filename = getCleanFilename();
-            const res  = await fetch('/api/record/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ filename, os: currentOS, device: currentDevice }) });
-            const data = await res.json();
+            const { data } = await apiFetch('/api/record/stop', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename, os: currentOS, device: currentDevice })
+            });
             if (data.status === 'success') {
                 logToTerminal(data.message, 'success');
                 showToast(data.message, 'success');
@@ -641,10 +791,11 @@ echo "Saved to ${filename}"
                 logToTerminal(`Record Stop Error: ${data.message}`, 'error');
                 showToast(`Stop failed: ${data.message}`, 'error');
             }
-        } catch(e) {
+        } catch (e) {
             logToTerminal(`Error: ${e.message}`, 'error');
             showToast('Server error stopping recording.', 'error');
         } finally {
+            isScreenRecording = false;
             clearRecordTimer();
             btnRecordStop.classList.add('hidden');
             btnRecordStart.classList.remove('hidden');
@@ -658,16 +809,16 @@ echo "Saved to ${filename}"
             btnHealthCheck.disabled = true;
             logToTerminal('Running System Health Check...', 'sys');
             try {
-                const res = await fetch(`/api/health?os=${currentOS}&device=${encodeURIComponent(currentDevice)}`);
-                const data = await res.json();
+                const { data } = await apiFetch(`/api/health?os=${encodeURIComponent(currentOS)}&device=${encodeURIComponent(currentDevice)}`);
                 if (data.connected) {
                     logToTerminal(`Health Check Pass: ${data.message}`, 'success');
                     showToast(data.message, 'success');
+                    if (currentOS === 'android') refreshDevices();
                 } else {
                     logToTerminal(`Health Check Fail: ${data.message}`, 'error');
                     showToast(data.message, 'error');
                 }
-            } catch(e) {
+            } catch (e) {
                 logToTerminal(`Health Check Error: ${e.message}`, 'error');
                 showToast('Server error during health check.', 'error');
             } finally {
@@ -682,8 +833,11 @@ echo "Saved to ${filename}"
         logToTerminal('> adb logcat -b crash -d', 'sys');
         try {
             const filename = getCleanFilename();
-            const res  = await fetch('/api/crash', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ filename, os: currentOS, device: currentDevice }) });
-            const data = await res.json();
+            const { data } = await apiFetch('/api/crash', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename, os: currentOS, device: currentDevice })
+            });
             if (data.status === 'success') {
                 logToTerminal(data.message, 'success');
                 showToast(data.message, 'success');
@@ -691,7 +845,7 @@ echo "Saved to ${filename}"
                 logToTerminal(`Crash Error: ${data.message}`, 'error');
                 showToast(`Crash dump failed: ${data.message}`, 'error');
             }
-        } catch(e) {
+        } catch (e) {
             logToTerminal(`Error: ${e.message}`, 'error');
             showToast('Server error.', 'error');
         } finally {
@@ -700,30 +854,23 @@ echo "Saved to ${filename}"
     });
 
     // ── Advanced: Wireless Connect Modal ─────────────
-    const btnWireless = document.getElementById('btn-wireless');
-    const modalWireless = document.getElementById('wireless-modal');
-    const btnWirelessClose = document.getElementById('btn-wireless-close');
-    
-    // Tabs and Sections
-    const tabConnect = document.getElementById('tab-wireless-connect');
-    const tabPair = document.getElementById('tab-wireless-pair');
-    const tabUsb = document.getElementById('tab-wireless-usb');
-    const secConnect = document.getElementById('wireless-connect-section');
-    const secPair = document.getElementById('wireless-pair-section');
-    const secUsb = document.getElementById('wireless-usb-section');
-
-    // Inputs & Buttons
-    const inputWirelessIp = document.getElementById('wireless-ip');
-    const btnWirelessConnect = document.getElementById('btn-wireless-connect');
-    const btnWirelessDisconnect = document.getElementById('btn-wireless-disconnect');
-    
-    const inputPairIp = document.getElementById('pair-ip');
-    const inputPairCode = document.getElementById('pair-code');
-    const btnPairSubmit = document.getElementById('btn-wireless-pair-submit');
-    const btnTcpip = document.getElementById('btn-wireless-tcpip');
+    const modalWireless         = $('wireless-modal');
+    const btnWirelessClose      = $('btn-wireless-close');
+    const tabConnect            = $('tab-wireless-connect');
+    const tabPair               = $('tab-wireless-pair');
+    const tabUsb                = $('tab-wireless-usb');
+    const secConnect            = $('wireless-connect-section');
+    const secPair               = $('wireless-pair-section');
+    const secUsb                = $('wireless-usb-section');
+    const inputWirelessIp       = $('wireless-ip');
+    const btnWirelessConnect    = $('btn-wireless-connect');
+    const btnWirelessDisconnect = $('btn-wireless-disconnect');
+    const inputPairIp           = $('pair-ip');
+    const inputPairCode         = $('pair-code');
+    const btnPairSubmit         = $('btn-wireless-pair-submit');
+    const btnTcpip              = $('btn-wireless-tcpip');
 
     if (btnWireless && modalWireless) {
-        // Tab logic
         const switchTab = (activeTab, activeSec) => {
             [tabConnect, tabPair, tabUsb].forEach(t => {
                 t.classList.remove('btn-primary');
@@ -731,7 +878,7 @@ echo "Saved to ${filename}"
             });
             activeTab.classList.remove('btn-outline');
             activeTab.classList.add('btn-primary');
-            
+
             [secConnect, secPair, secUsb].forEach(s => s.classList.add('hidden'));
             activeSec.classList.remove('hidden');
         };
@@ -740,10 +887,9 @@ echo "Saved to ${filename}"
         tabPair.addEventListener('click', () => switchTab(tabPair, secPair));
         tabUsb.addEventListener('click', () => switchTab(tabUsb, secUsb));
 
-        // Open/Close
         btnWireless.addEventListener('click', () => {
             modalWireless.classList.remove('hidden');
-            switchTab(tabConnect, secConnect); // default tab
+            switchTab(tabConnect, secConnect);
             inputWirelessIp.focus();
         });
 
@@ -752,7 +898,6 @@ echo "Saved to ${filename}"
         };
         if (btnWirelessClose) btnWirelessClose.addEventListener('click', closeWirelessModal);
 
-        // Connect logic
         btnWirelessConnect.addEventListener('click', async () => {
             const ip = inputWirelessIp.value.trim();
             if (!ip || ip === '192.168.') {
@@ -763,16 +908,20 @@ echo "Saved to ${filename}"
             btnWireless.disabled = true;
             logToTerminal(`> adb connect ${ip}`, 'sys');
             try {
-                const res  = await fetch('/api/connect_wireless', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ ip }) });
-                const data = await res.json();
+                const { data } = await apiFetch('/api/connect_wireless', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ip })
+                });
                 if (data.status === 'success') {
                     logToTerminal(data.message, 'success');
                     showToast(data.message, 'success');
+                    refreshDevices();
                 } else {
                     logToTerminal(`Connect Error: ${data.message}`, 'error');
                     showToast(`Connection failed: ${data.message}`, 'error');
                 }
-            } catch(e) {
+            } catch (e) {
                 logToTerminal(`Error: ${e.message}`, 'error');
                 showToast('Server error.', 'error');
             } finally {
@@ -780,22 +929,32 @@ echo "Saved to ${filename}"
             }
         });
 
+        if (inputWirelessIp) {
+            inputWirelessIp.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') btnWirelessConnect.click();
+            });
+        }
+
         if (btnWirelessDisconnect) {
             btnWirelessDisconnect.addEventListener('click', async () => {
                 closeWirelessModal();
                 btnWireless.disabled = true;
-                logToTerminal(`> adb disconnect`, 'sys');
+                logToTerminal('> adb disconnect', 'sys');
                 try {
-                    const res  = await fetch('/api/disconnect_wireless', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({}) });
-                    const data = await res.json();
+                    const { data } = await apiFetch('/api/disconnect_wireless', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({})
+                    });
                     if (data.status === 'success') {
                         logToTerminal(data.message, 'success');
                         showToast('Disconnected all wireless devices', 'success');
+                        refreshDevices();
                     } else {
                         logToTerminal(`Disconnect Error: ${data.message}`, 'error');
                         showToast(`Disconnect failed: ${data.message}`, 'error');
                     }
-                } catch(e) {
+                } catch (e) {
                     logToTerminal(`Error: ${e.message}`, 'error');
                     showToast('Server error.', 'error');
                 } finally {
@@ -804,7 +963,6 @@ echo "Saved to ${filename}"
             });
         }
 
-        // Pair Logic
         if (btnPairSubmit) {
             btnPairSubmit.addEventListener('click', async () => {
                 const ip = inputPairIp.value.trim();
@@ -813,17 +971,20 @@ echo "Saved to ${filename}"
                     showToast('IP/Port and Pairing Code are required', 'warn');
                     return;
                 }
-                
+
                 btnPairSubmit.disabled = true;
                 logToTerminal(`> adb pair ${ip} ******`, 'sys');
                 try {
-                    const res = await fetch('/api/wireless/pair', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ ip, code }) });
-                    const data = await res.json();
+                    const { data } = await apiFetch('/api/wireless/pair', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ ip, code })
+                    });
                     if (data.status === 'success') {
                         logToTerminal(data.message, 'success');
                         showToast(data.message, 'success');
-                        inputWirelessIp.value = ip.split(':')[0]; // Autofill IP for connect tab
-                        switchTab(tabConnect, secConnect); // jump back to connect
+                        inputWirelessIp.value = ip.split(':')[0];
+                        switchTab(tabConnect, secConnect);
                     } else {
                         logToTerminal(`Pair Error: ${data.message}`, 'error');
                         showToast(`Pairing failed: ${data.message}`, 'error');
@@ -835,20 +996,26 @@ echo "Saved to ${filename}"
                     btnPairSubmit.disabled = false;
                 }
             });
+
+            [inputPairIp, inputPairCode].forEach(inp => {
+                if (inp) {
+                    inp.addEventListener('keydown', (e) => {
+                        if (e.key === 'Enter') btnPairSubmit.click();
+                    });
+                }
+            });
         }
 
-        // TCP Logic
         if (btnTcpip) {
             btnTcpip.addEventListener('click', async () => {
                 btnTcpip.disabled = true;
-                logToTerminal(`> adb tcpip 5555`, 'sys');
+                logToTerminal('> adb tcpip 5555', 'sys');
                 try {
-                    const res = await fetch('/api/wireless/tcpip', { 
+                    const { data } = await apiFetch('/api/wireless/tcpip', {
                         method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
+                        headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ device: currentDevice })
                     });
-                    const data = await res.json();
                     if (data.status === 'success') {
                         logToTerminal(data.message, 'success');
                         showToast(data.message, 'success');
@@ -867,38 +1034,35 @@ echo "Saved to ${filename}"
         }
     }
 
-
-
     // ── File Transfer ────────────────────────────────
-    const btnFileTransfer = $('btn-file-transfer');
-    const modalFileTransfer = $('file-transfer-modal');
-    const btnFileTransferClose = $('btn-file-transfer-close');
-    const tabPush = $('tab-push');
-    const tabPull = $('tab-pull');
-    const sectionPush = $('file-push-section');
-    const sectionPull = $('file-pull-section');
-    const fileDropZone = $('file-drop-zone');
-    const fileInput = $('file-input');
-    const btnPullList = $('btn-pull-list');
-    const pullPath = $('pull-path');
-    const fileListContainer = $('file-list-container');
-    const btnPullUp = $('btn-pull-up');
-    const btnPullHome = $('btn-pull-home');
-    const pullBreadcrumbs = $('pull-breadcrumbs');
+    const modalFileTransfer     = $('file-transfer-modal');
+    const btnFileTransferClose  = $('btn-file-transfer-close');
+    const tabPush               = $('tab-push');
+    const tabPull               = $('tab-pull');
+    const sectionPush           = $('file-push-section');
+    const sectionPull           = $('file-pull-section');
+    const fileDropZone          = $('file-drop-zone');
+    const fileInput             = $('file-input');
+    const btnPullList           = $('btn-pull-list');
+    const pullPath              = $('pull-path');
+    const fileListContainer     = $('file-list-container');
+    const btnPullUp             = $('btn-pull-up');
+    const btnPullHome           = $('btn-pull-home');
+    const pullBreadcrumbs       = $('pull-breadcrumbs');
 
-    if(btnFileTransfer) {
+    if (btnFileTransfer && modalFileTransfer) {
         btnFileTransfer.addEventListener('click', () => {
             modalFileTransfer.classList.remove('hidden');
         });
     }
 
-    if(btnFileTransferClose) {
+    if (btnFileTransferClose && modalFileTransfer) {
         btnFileTransferClose.addEventListener('click', () => {
             modalFileTransfer.classList.add('hidden');
         });
     }
 
-    if(tabPush && tabPull) {
+    if (tabPush && tabPull) {
         tabPush.addEventListener('click', () => {
             tabPush.classList.replace('btn-outline', 'btn-primary');
             tabPull.classList.replace('btn-primary', 'btn-outline');
@@ -914,12 +1078,11 @@ echo "Saved to ${filename}"
         });
     }
 
-    // Drag and Drop Logic
-    if(fileDropZone) {
+    if (fileDropZone) {
+        const preventDefaults = (e) => { e.preventDefault(); e.stopPropagation(); };
         ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
             fileDropZone.addEventListener(eventName, preventDefaults, false);
         });
-        function preventDefaults (e) { e.preventDefault(); e.stopPropagation(); }
 
         ['dragenter', 'dragover'].forEach(eventName => {
             fileDropZone.addEventListener(eventName, () => fileDropZone.classList.add('dragover'), false);
@@ -929,13 +1092,11 @@ echo "Saved to ${filename}"
         });
 
         fileDropZone.addEventListener('drop', (e) => {
-            let dt = e.dataTransfer;
-            let files = dt.files;
-            handleFiles(files);
+            handleFiles(e.dataTransfer.files);
         });
 
         fileDropZone.addEventListener('click', () => {
-            fileInput.click();
+            if (!isUploading) fileInput.click();
         });
         fileInput.addEventListener('change', function() {
             handleFiles(this.files);
@@ -943,56 +1104,63 @@ echo "Saved to ${filename}"
     }
 
     async function handleFiles(files) {
-        if(files.length === 0) return;
-        const file = files[0];
-        
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('device', currentDevice);
-        
-        logToTerminal(`Uploading ${file.name} to device...`, 'sys');
-        fileDropZone.querySelector('p').textContent = `Uploading ${file.name}...`;
-        
+        if (!files || files.length === 0 || isUploading) return;
+        isUploading = true;
+        const dropLabel = fileDropZone.querySelector('p');
+        const total = files.length;
+
         try {
-            const res = await fetch('/api/files/push', {
-                method: 'POST',
-                body: formData
-            });
-            const data = await res.json();
-            if(data.status === 'success') {
-                showToast(data.message, 'success');
-                logToTerminal(data.message, 'success');
-            } else {
-                showToast(`Push failed: ${data.message}`, 'error');
-                logToTerminal(`Push failed: ${data.message}`, 'error');
+            for (let i = 0; i < total; i++) {
+                const file = files[i];
+                const formData = new FormData();
+                formData.append('file', file);
+                formData.append('device', currentDevice);
+
+                const progressPrefix = total > 1 ? `(${i + 1}/${total}) ` : '';
+                logToTerminal(`Uploading ${progressPrefix}${file.name} to device...`, 'sys');
+                if (dropLabel) dropLabel.textContent = `Uploading ${progressPrefix}${file.name}...`;
+
+                try {
+                    const { data } = await apiFetch('/api/files/push', {
+                        method: 'POST',
+                        body: formData
+                    });
+                    if (data.status === 'success') {
+                        showToast(data.message, 'success');
+                        logToTerminal(data.message, 'success');
+                    } else {
+                        showToast(`Push failed: ${data.message}`, 'error');
+                        logToTerminal(`Push failed: ${data.message}`, 'error');
+                    }
+                } catch (e) {
+                    showToast('Server error uploading file', 'error');
+                    logToTerminal(`Error: ${e.message}`, 'error');
+                }
             }
-        } catch(e) {
-            showToast('Server error uploading file', 'error');
-            logToTerminal(`Error: ${e.message}`, 'error');
         } finally {
-            fileDropZone.querySelector('p').textContent = 'Drop file here or click to upload';
+            isUploading = false;
+            if (dropLabel) dropLabel.textContent = 'Drop files here or click to upload';
             fileInput.value = '';
         }
     }
 
     // Pull Logic
-    if(btnPullList) {
+    if (btnPullList) {
         btnPullList.addEventListener('click', loadFileList);
-        pullPath.addEventListener('keypress', (e) => {
-            if(e.key === 'Enter') loadFileList();
+        pullPath.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') loadFileList();
         });
     }
 
-    if(btnPullUp) {
+    if (btnPullUp) {
         btnPullUp.addEventListener('click', () => {
             const current = pullPath.value.trim();
-            const parent = getParentDirectory(current);
-            pullPath.value = parent;
+            pullPath.value = getParentDirectory(current);
             loadFileList();
         });
     }
 
-    if(btnPullHome) {
+    if (btnPullHome) {
         btnPullHome.addEventListener('click', () => {
             pullPath.value = '/sdcard/Download/';
             loadFileList();
@@ -1013,17 +1181,17 @@ echo "Saved to ${filename}"
     }
 
     async function loadFileList() {
-        const path = pullPath.value.trim();
+        const path = pullPath.value.trim() || '/sdcard/Download/';
         fileListContainer.innerHTML = '<div style="padding: 1rem; text-align: center; color: var(--text-muted);">Loading...</div>';
         try {
-            const res = await fetch('/api/files/list', {
+            const { data } = await apiFetch('/api/files/list', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ path, device: currentDevice })
             });
-            const data = await res.json();
-            
-            if(data.status === 'success') {
+
+            if (data.status === 'success') {
+                pullPath.value = data.path;
                 if (pullBreadcrumbs) {
                     pullBreadcrumbs.textContent = data.path;
                 }
@@ -1034,45 +1202,77 @@ echo "Saved to ${filename}"
             } else {
                 fileListContainer.innerHTML = `<div style="padding: 1rem; color: var(--color-danger);">${escapeHtml(data.message)}</div>`;
             }
-        } catch(e) {
+        } catch (e) {
             fileListContainer.innerHTML = `<div style="padding: 1rem; color: var(--color-danger);">Error: ${escapeHtml(e.message)}</div>`;
+        }
+    }
+
+    async function downloadDeviceFile(remotePath, filename) {
+        logToTerminal(`Pulling ${remotePath}...`, 'sys');
+        showToast(`Pulling ${filename}...`, 'info');
+        try {
+            const url = `/api/files/pull?path=${encodeURIComponent(remotePath)}&device=${encodeURIComponent(currentDevice)}`;
+            const res = await fetch(url);
+            if (!res.ok) {
+                const contentType = res.headers.get('content-type') || '';
+                let errMsg = `HTTP ${res.status}`;
+                if (contentType.includes('application/json')) {
+                    const errJson = await res.json();
+                    errMsg = errJson.message || errMsg;
+                } else {
+                    errMsg = (await res.text()).slice(0, 120) || errMsg;
+                }
+                showToast(`Pull failed: ${errMsg}`, 'error');
+                logToTerminal(`Pull failed: ${errMsg}`, 'error');
+                return;
+            }
+            const blob = await res.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+            showToast(`Downloaded ${filename}`, 'success');
+            logToTerminal(`Downloaded ${filename}`, 'success');
+        } catch (e) {
+            showToast(`Pull failed: ${e.message}`, 'error');
+            logToTerminal(`Pull failed: ${e.message}`, 'error');
         }
     }
 
     function renderFileList(files, currentPath) {
         fileListContainer.innerHTML = '';
-        if(files.length === 0) {
+        if (files.length === 0) {
             fileListContainer.innerHTML = '<div style="padding: 1rem; text-align: center; color: var(--text-muted);">Empty folder</div>';
             return;
         }
-        
-        // Sort: folders first
+
         files.sort((a, b) => {
-            if(a.is_dir && !b.is_dir) return -1;
-            if(!a.is_dir && b.is_dir) return 1;
+            if (a.is_dir && !b.is_dir) return -1;
+            if (!a.is_dir && b.is_dir) return 1;
             return a.name.localeCompare(b.name);
         });
 
         files.forEach(f => {
             const div = document.createElement('div');
             div.className = 'file-item';
-            
-            const icon = f.is_dir ? 
-                `<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>` : 
-                `<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>`;
-            
+
+            const icon = f.is_dir
+                ? `<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`
+                : `<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>`;
+
             div.innerHTML = `${icon} <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(f.name)}</span>`;
-            
+
             div.addEventListener('click', () => {
-                let newPath = currentPath.endsWith('/') ? currentPath + f.name : currentPath + '/' + f.name;
-                if(f.is_dir) {
+                const newPath = currentPath.endsWith('/') ? currentPath + f.name : currentPath + '/' + f.name;
+                if (f.is_dir) {
                     pullPath.value = newPath + '/';
                     loadFileList();
                 } else {
-                    // Download file
-                    logToTerminal(`Pulling ${newPath}...`, 'sys');
-                    showToast(`Pulling ${f.name}...`, 'info');
-                    window.location.href = `/api/files/pull?path=${encodeURIComponent(newPath)}&device=${encodeURIComponent(currentDevice)}`;
+                    downloadDeviceFile(newPath, f.name);
                 }
             });
             fileListContainer.appendChild(div);
@@ -1080,17 +1280,19 @@ echo "Saved to ${filename}"
     }
 
     // ── Advanced: Memory Monitor (dumpsys meminfo) ───
-    const btnMeminfo = $('btn-meminfo');
-    const modalMeminfo = $('meminfo-modal');
-    const btnMeminfoClose = $('btn-meminfo-close');
-    const inputMeminfoPackage = $('meminfo-package');
-    const btnMeminfoSnapshot = $('btn-meminfo-snapshot');
+    const modalMeminfo         = $('meminfo-modal');
+    const btnMeminfoClose      = $('btn-meminfo-close');
+    const inputMeminfoPackage  = $('meminfo-package');
+    const btnMeminfoSnapshot   = $('btn-meminfo-snapshot');
     const btnMeminfoPollToggle = $('btn-meminfo-poll-toggle');
-    const btnMeminfoClear = $('btn-meminfo-clear');
-    const meminfoOutput = $('meminfo-output');
-    const meminfoStatusText = $('meminfo-status-text');
+    const btnMeminfoClear      = $('btn-meminfo-clear');
+    const meminfoOutput        = $('meminfo-output');
+    const meminfoStatusText    = $('meminfo-status-text');
 
-    let meminfoPollInterval = null;
+    let meminfoPollTimer       = null;
+    let isMeminfoPolling       = false;
+    let isMeminfoFetching      = false;
+    let meminfoConsecutiveErrs = 0;
 
     if (btnMeminfo && modalMeminfo) {
         btnMeminfo.addEventListener('click', () => {
@@ -1098,14 +1300,25 @@ echo "Saved to ${filename}"
                 showToast('Memory Monitor is only supported for Android devices.', 'warn');
                 return;
             }
-            // Prefill with target app filter if specified
-            const appFilterEl = $('app-filter');
-            if (appFilterEl && appFilterEl.value.trim() && !inputMeminfoPackage.value.trim()) {
-                inputMeminfoPackage.value = appFilterEl.value.trim();
+            if (appFilterInput && appFilterInput.value.trim() && !inputMeminfoPackage.value.trim()) {
+                inputMeminfoPackage.value = appFilterInput.value.trim();
             }
             modalMeminfo.classList.remove('hidden');
             inputMeminfoPackage.focus();
         });
+
+        function stopMeminfoPolling() {
+            isMeminfoPolling = false;
+            if (meminfoPollTimer) {
+                clearTimeout(meminfoPollTimer);
+                meminfoPollTimer = null;
+            }
+            meminfoConsecutiveErrs = 0;
+            btnMeminfoPollToggle.textContent = 'Start Polling (5s)';
+            btnMeminfoPollToggle.classList.remove('btn-primary');
+            btnMeminfoPollToggle.classList.add('btn-outline');
+        }
+        stopMeminfoPollingFn = stopMeminfoPolling;
 
         const closeMeminfoModal = () => {
             modalMeminfo.classList.add('hidden');
@@ -1115,58 +1328,64 @@ echo "Saved to ${filename}"
         if (btnMeminfoClose) btnMeminfoClose.addEventListener('click', closeMeminfoModal);
 
         async function fetchMeminfo(saveToFile = true) {
+            if (isMeminfoFetching) return;
+            isMeminfoFetching = true;
+            btnMeminfoSnapshot.disabled = true;
+
             const pkg = inputMeminfoPackage.value.trim();
             const filename = getCleanFilename();
             const cmdText = pkg ? `> adb shell dumpsys meminfo ${pkg}` : `> adb shell dumpsys meminfo`;
-            
+
             meminfoStatusText.textContent = `Fetching meminfo${pkg ? ` for ${pkg}` : ''}...`;
 
             try {
-                const res = await fetch('/api/meminfo', {
+                const { data } = await apiFetch('/api/meminfo', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         package: pkg,
-                        filename: filename,
+                        filename,
                         device: currentDevice,
                         os: currentOS,
                         save: saveToFile
                     })
                 });
 
-                let data = null;
-                const contentType = res.headers.get('content-type') || '';
-                if (contentType.includes('application/json')) {
-                    data = await res.json();
-                } else {
-                    const rawText = await res.text();
-                    data = {
-                        status: 'error',
-                        message: res.status === 404
-                            ? 'The server does not have the new /api/meminfo endpoint active. Please restart the OmniLog server.'
-                            : `Server returned HTTP ${res.status}: ${rawText.slice(0, 100)}`
-                    };
-                }
-
                 if (data.status === 'success') {
+                    meminfoConsecutiveErrs = 0;
                     const timeStr = new Date().toLocaleTimeString();
                     meminfoOutput.textContent = `=== [${timeStr}] meminfo (${data.package}) ===\n\n${data.meminfo}`;
                     meminfoStatusText.textContent = `[${timeStr}] ${data.message}`;
                     logToTerminal(`${cmdText} -> ${data.message}`, 'success');
                     if (saveToFile) {
-                        showToast(`Meminfo snapshot saved!`, 'success');
+                        showToast('Meminfo snapshot saved!', 'success');
                     }
                 } else {
+                    meminfoConsecutiveErrs++;
                     meminfoStatusText.textContent = `Error: ${data.message}`;
                     meminfoOutput.textContent = `[Error] ${data.message}`;
                     logToTerminal(`Meminfo Error: ${data.message}`, 'error');
                     showToast(`Meminfo failed: ${data.message}`, 'error');
                 }
             } catch (e) {
+                meminfoConsecutiveErrs++;
                 meminfoStatusText.textContent = `Server error: ${e.message}`;
                 meminfoOutput.textContent = `[Server Error] ${e.message}`;
                 logToTerminal(`Meminfo Error: ${e.message}`, 'error');
                 showToast('Server error running meminfo.', 'error');
+            } finally {
+                isMeminfoFetching = false;
+                btnMeminfoSnapshot.disabled = false;
+
+                if (isMeminfoPolling) {
+                    if (meminfoConsecutiveErrs >= 3) {
+                        stopMeminfoPolling();
+                        meminfoStatusText.textContent = 'Polling stopped after 3 consecutive errors.';
+                        showToast('Memory polling stopped after repeated errors.', 'warn');
+                    } else {
+                        meminfoPollTimer = setTimeout(() => fetchMeminfo(false), 5000);
+                    }
+                }
             }
         }
 
@@ -1174,29 +1393,24 @@ echo "Saved to ${filename}"
             fetchMeminfo(true);
         });
 
-        function stopMeminfoPolling() {
-            if (meminfoPollInterval) {
-                clearInterval(meminfoPollInterval);
-                meminfoPollInterval = null;
-            }
-            btnMeminfoPollToggle.textContent = 'Start Polling (5s)';
-            btnMeminfoPollToggle.classList.remove('btn-primary');
-            btnMeminfoPollToggle.classList.add('btn-outline');
+        if (inputMeminfoPackage) {
+            inputMeminfoPackage.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') fetchMeminfo(true);
+            });
         }
 
         btnMeminfoPollToggle.addEventListener('click', () => {
-            if (meminfoPollInterval) {
+            if (isMeminfoPolling) {
                 stopMeminfoPolling();
                 meminfoStatusText.textContent = 'Live polling stopped.';
             } else {
-                fetchMeminfo(false); // Immediate first fetch
-                meminfoPollInterval = setInterval(() => {
-                    fetchMeminfo(false);
-                }, 5000);
+                isMeminfoPolling = true;
+                meminfoConsecutiveErrs = 0;
                 btnMeminfoPollToggle.textContent = 'Stop Polling';
                 btnMeminfoPollToggle.classList.remove('btn-outline');
                 btnMeminfoPollToggle.classList.add('btn-primary');
                 meminfoStatusText.textContent = 'Live polling active (every 5s)...';
+                fetchMeminfo(false);
             }
         });
 
@@ -1208,35 +1422,25 @@ echo "Saved to ${filename}"
 
     // ── Heartbeat & Auto-Shutdown on Window Close ────
     function sendHeartbeat() {
-        fetch('/api/heartbeat').catch(() => {});
+        fetch(`/api/heartbeat?client_id=${encodeURIComponent(clientId)}`).catch(() => {});
     }
 
-    // Immediate ping on load
     sendHeartbeat();
-
-    // Ping every 2.5 seconds to keep server alive while tab is open.
-    // Note: this alone isn't reliable proof-of-life for a backgrounded tab —
-    // browsers throttle repeating timers when hidden (Chrome can drop this to
-    // ~once/minute after ~5 minutes hidden). The server tolerates that with a
-    // generous DISCONNECT_TIMEOUT_SECONDS; a real tab close is instead reported
-    // immediately below via pagehide, independent of this interval.
     setInterval(sendHeartbeat, 2500);
 
-    // visibilitychange is an event, not a timer, so it isn't subject to the
-    // background throttling above — fire an immediate heartbeat the moment
-    // the tab becomes visible again after being backgrounded.
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
             sendHeartbeat();
         }
     });
 
-    // Notify server when tab is closing
     window.addEventListener('pagehide', () => {
+        const url = `/api/tab_closed?client_id=${encodeURIComponent(clientId)}`;
+        const payload = JSON.stringify({ client_id: clientId });
         if (navigator.sendBeacon) {
-            navigator.sendBeacon('/api/tab_closed', '{}');
+            navigator.sendBeacon(url, payload);
         } else {
-            fetch('/api/tab_closed', { method: 'POST', keepalive: true }).catch(() => {});
+            fetch(url, { method: 'POST', keepalive: true, body: payload }).catch(() => {});
         }
     });
 

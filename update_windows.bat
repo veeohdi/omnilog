@@ -19,6 +19,12 @@ if %errorlevel% neq 0 (
 )
 
 git pull
+if %errorlevel% neq 0 (
+    echo.
+    echo [ERROR] Update failed. Please check your network connection or local git changes.
+    pause
+    exit /b 1
+)
 
 echo.
 echo ===========================================
