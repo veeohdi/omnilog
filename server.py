@@ -1544,6 +1544,15 @@ def api_files_pull():
     )
 
 
+def is_port_in_use_error(exc):
+    """Detect port-already-in-use OSError across Linux (98), macOS (48), and Windows (10048)."""
+    return (
+        "Address already in use" in str(exc)
+        or getattr(exc, 'errno', None) in (98, 48, 10048)
+        or getattr(exc, 'winerror', None) == 10048
+    )
+
+
 if __name__ == '__main__':
     start_watchdog()
     print("=====================================================")
@@ -1556,7 +1565,7 @@ if __name__ == '__main__':
     try:
         app.run(host='127.0.0.1', port=8085, threaded=True, debug=False)
     except OSError as e:
-        if "Address already in use" in str(e) or getattr(e, 'errno', None) == 98:
+        if is_port_in_use_error(e):
             print("\n[!] Error: Port 8085 is already in use by another process.")
             print("    Please close the existing OmniLog server or kill the process using port 8085.")
         else:
