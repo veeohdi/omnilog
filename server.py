@@ -83,6 +83,7 @@ log_subscribers_lock = threading.Lock()
 
 record_process = None
 record_device_serial = None  # device targeted by the in-progress recording, if any
+record_log_file = None
 record_state_lock = threading.Lock()
 
 # Heartbeat & Auto-shutdown state
@@ -107,7 +108,7 @@ DISCONNECT_TIMEOUT_SECONDS = 90.0
 
 def shutdown_server():
     """Cleanly clean up subprocesses and exit the server process."""
-    global log_process, log_file_handle, log_thread, record_process, record_device_serial
+    global log_process, log_file_handle, log_thread, record_process, record_device_serial, record_log_file
     print("\n[!] Browser window closed. Shutting down OmniLog server...")
 
     # Clean up logcat / sys logging
@@ -160,6 +161,12 @@ def shutdown_server():
                     record_process.terminate()
                 except Exception:
                     pass
+            if record_log_file:
+                try:
+                    record_log_file.close()
+                except Exception:
+                    pass
+                record_log_file = None
     except Exception:
         pass
 
@@ -212,49 +219,144 @@ def start_watchdog():
     t.start()
 
 
-def log_reader_worker(proc, file_handle, stop_event, line_filter=None):
+def _broadcast_log_line(msg):
+    """Push a log/status line to all active SSE subscriber queues, dropping oldest if full."""
+    with log_subscribers_lock:
+        for q in list(log_subscribers):
+            try:
+                q.put_nowait(msg)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(msg)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+
+def log_reader_worker(proc, file_handle, stop_event, line_filter=None, reconnect_cmd=None, startup_errors=None):
     """
     Background worker that continuously drains the subprocess stdout,
-    writes directly to disk, and broadcasts to active SSE client queues.
+    writes directly to disk with batched flushing, broadcasts to active SSE
+    client queues, and auto-reconnects if adb logcat drops unexpectedly.
     """
     filter_lower = line_filter.lower() if line_filter else None
+    current_proc = proc
+    reconnects = 0
+    lines_since_flush = 0
+    last_flush = time.monotonic()
+
     try:
-        for raw_line in iter(proc.stdout.readline, ''):
-            if not raw_line and proc.poll() is not None:
-                break
+        while True:
+            proc_start = time.monotonic()
+            for raw_line in iter(current_proc.stdout.readline, ''):
+                if not raw_line and current_proc.poll() is not None:
+                    break
 
-            clean_line = raw_line.replace('\r', '').rstrip('\n')
-            if not clean_line:
+                clean_line = raw_line.replace('\r', '').rstrip('\n')
+                if not clean_line:
+                    if stop_event.is_set():
+                        break
+                    continue
+
+                if startup_errors is not None and len(startup_errors) < 5:
+                    startup_errors.append(clean_line)
+
+                if filter_lower and filter_lower not in clean_line.lower():
+                    if stop_event.is_set():
+                        break
+                    continue
+
+                # Persist to disk with batched flushing (every 200 lines or 0.5s)
+                if file_handle and not file_handle.closed:
+                    try:
+                        file_handle.write(clean_line + '\n')
+                        lines_since_flush += 1
+                        now_mono = time.monotonic()
+                        if lines_since_flush >= 200 or (now_mono - last_flush) >= 0.5:
+                            file_handle.flush()
+                            lines_since_flush = 0
+                            last_flush = now_mono
+                    except Exception:
+                        pass
+
+                _broadcast_log_line(clean_line)
+
                 if stop_event.is_set():
                     break
-                continue
 
-            if filter_lower and filter_lower not in clean_line.lower():
-                if stop_event.is_set():
-                    break
-                continue
-
-            # Persist to disk
             if file_handle and not file_handle.closed:
                 try:
-                    file_handle.write(clean_line + '\n')
                     file_handle.flush()
+                    lines_since_flush = 0
+                    last_flush = time.monotonic()
                 except Exception:
                     pass
 
-            with log_subscribers_lock:
-                for q in list(log_subscribers):
-                    try:
-                        q.put_nowait(clean_line)
-                    except queue.Full:
-                        pass
-
             if stop_event.is_set():
                 break
+
+            exit_code = None
+            try:
+                exit_code = current_proc.wait(timeout=1)
+            except Exception:
+                pass
+
+            ran_seconds = time.monotonic() - proc_start
+            if ran_seconds >= 10.0:
+                reconnects = 0
+
+            # If process exited immediately (<0.5s), it's a startup error (e.g. bad regex); don't reconnect.
+            if not reconnect_cmd or ran_seconds < 0.5 or reconnects >= 3:
+                if ran_seconds >= 0.5:
+                    _broadcast_log_line(f"[SYS] Log process exited unexpectedly (code {exit_code}).")
+                break
+
+            reconnects += 1
+            _broadcast_log_line(
+                f"[SYS] Log process exited unexpectedly (code {exit_code}). Reconnecting ({reconnects}/3)..."
+            )
+            if stop_event.wait(1.0):
+                break
+
+            try:
+                new_proc = subprocess.Popen(
+                    reconnect_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    bufsize=1,
+                )
+            except Exception as e:
+                _broadcast_log_line(f"[SYS] Reconnect failed: {e}")
+                break
+
+            with log_state_lock:
+                if stop_event.is_set():
+                    try:
+                        new_proc.terminate()
+                    except Exception:
+                        pass
+                    break
+                global log_process
+                log_process = new_proc
+
+            current_proc = new_proc
+            _broadcast_log_line(f"[SYS] Reconnected log stream (attempt {reconnects}/3).")
     except Exception as e:
         print(f"[!] Error in background log reader: {e}")
     finally:
         if file_handle and not file_handle.closed:
+            try:
+                file_handle.flush()
+            except Exception:
+                pass
             try:
                 file_handle.close()
             except Exception:
@@ -773,13 +875,17 @@ def start_logging():
 
             if target_os == 'ios':
                 cmd = ["idevicesyslog"]
+                reconnect_cmd = None
                 worker_filter = app_filter or None
             else:
                 cmd = build_adb_cmd(serial, "logcat", "-v", "threadtime")
+                reconnect_cmd = build_adb_cmd(serial, "logcat", "-v", "threadtime", "-T", "1")
                 if app_filter:
                     cmd.extend(["-e", app_filter])
+                    reconnect_cmd.extend(["-e", app_filter])
                 worker_filter = None
 
+            startup_errors = []
             log_process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -790,38 +896,38 @@ def start_logging():
                 bufsize=1,
             )
 
-            # Give the process a brief moment to fail if arguments/device are invalid
-            time.sleep(0.25)
-            if log_process.poll() is not None:
-                err_output = ""
-                try:
-                    err_output = log_process.stdout.read().strip()
-                except Exception:
-                    pass
-                log_process = None
-                if log_file_handle and not log_file_handle.closed:
-                    try:
-                        log_file_handle.close()
-                    except Exception:
-                        pass
-                log_file_handle = None
-                if os.path.exists(filepath):
-                    try:
-                        os.remove(filepath)
-                    except Exception:
-                        pass
-                return jsonify({
-                    "status": "error",
-                    "message": err_output or "Log process exited immediately. Check device connection or filter regex.",
-                }), 400
-
+            # Start draining stdout immediately so high-volume logs never block the 64 KB pipe
             log_stop_event.clear()
             log_thread = threading.Thread(
                 target=log_reader_worker,
-                args=(log_process, log_file_handle, log_stop_event, worker_filter),
+                args=(log_process, log_file_handle, log_stop_event, worker_filter, reconnect_cmd, startup_errors),
                 daemon=True,
             )
             log_thread.start()
+
+            # Brief check for immediate startup failure (e.g. invalid -e regex)
+            time.sleep(0.25)
+            if log_process.poll() is not None:
+                log_thread.join(timeout=1.0)
+                if not log_thread.is_alive():
+                    err_output = "\n".join(startup_errors).strip()
+                    log_process = None
+                    log_thread = None
+                    if log_file_handle and not log_file_handle.closed:
+                        try:
+                            log_file_handle.close()
+                        except Exception:
+                            pass
+                    log_file_handle = None
+                    if os.path.exists(filepath):
+                        try:
+                            os.remove(filepath)
+                        except Exception:
+                            pass
+                    return jsonify({
+                        "status": "error",
+                        "message": err_output or "Log process exited immediately. Check device connection or filter regex.",
+                    }), 400
 
             return jsonify({"status": "success", "filepath": filepath})
         except FileNotFoundError as e:
@@ -850,7 +956,7 @@ def start_logging():
 @app.route('/api/stream')
 def stream_logs():
     def generate():
-        client_queue = queue.Queue(maxsize=2000)
+        client_queue = queue.Queue(maxsize=10000)
         with log_subscribers_lock:
             log_subscribers.append(client_queue)
 
@@ -858,21 +964,39 @@ def stream_logs():
             time.sleep(0.1)
             with log_state_lock:
                 proc = log_process
-            if not proc or proc.poll() is not None:
+                thread = log_thread
+            if not proc or (proc.poll() is not None and (not thread or not thread.is_alive())):
                 yield "data: [SYS] No active log process.\n\n"
                 return
 
             while True:
                 try:
                     line = client_queue.get(timeout=1.0)
-                    if line is None:
-                        yield "data: [SYS] Log process ended.\n\n"
+                    batch = [line]
+                    while len(batch) < 50:
+                        try:
+                            batch.append(client_queue.get_nowait())
+                        except queue.Empty:
+                            break
+
+                    out_chunks = []
+                    ended = False
+                    for item in batch:
+                        if item is None:
+                            out_chunks.append("data: [SYS] Log process ended.\n\n")
+                            ended = True
+                            break
+                        out_chunks.append(f"data: {item}\n\n")
+
+                    if out_chunks:
+                        yield "".join(out_chunks)
+                    if ended:
                         break
-                    yield f"data: {line}\n\n"
                 except queue.Empty:
                     with log_state_lock:
                         cur_proc = log_process
-                    if cur_proc and cur_proc.poll() is not None:
+                        cur_thread = log_thread
+                    if not cur_proc or (cur_proc.poll() is not None and (not cur_thread or not cur_thread.is_alive())):
                         yield "data: [SYS] Log process ended.\n\n"
                         break
                     yield ": heartbeat\n\n"
@@ -982,7 +1106,7 @@ def take_screenshot():
 
 @app.route('/api/record/start', methods=['POST'])
 def start_record():
-    global record_process, record_device_serial
+    global record_process, record_device_serial, record_log_file
     data = request.get_json(silent=True) or {}
     target_os = data.get('os', 'android')
     if target_os == 'ios':
@@ -1002,6 +1126,7 @@ def start_record():
         if record_process and record_process.poll() is None:
             return jsonify({"status": "error", "message": "Recording already in progress"}), 400
 
+        rec_tmp = None
         try:
             subprocess.run(
                 build_adb_cmd(serial, "shell", "settings", "put", "system", "show_touches", "1"),
@@ -1009,21 +1134,23 @@ def start_record():
                 capture_output=True,
             )
             time.sleep(0.5)
+            rec_tmp = tempfile.TemporaryFile(mode='w+', encoding='utf-8', errors='replace')
             proc = subprocess.Popen(
                 build_adb_cmd(serial, "shell", "screenrecord", "--bit-rate", "2000000", "/sdcard/bug_record.mp4"),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                stdout=rec_tmp,
+                stderr=rec_tmp,
             )
 
             time.sleep(1.0)
             if proc.poll() is not None:
                 err_out = ""
                 try:
-                    _, stderr_txt = proc.communicate(timeout=1)
-                    err_out = (stderr_txt or "").strip()
+                    rec_tmp.seek(0)
+                    err_out = rec_tmp.read().strip()
+                except Exception:
+                    pass
+                try:
+                    rec_tmp.close()
                 except Exception:
                     pass
                 try:
@@ -1041,8 +1168,14 @@ def start_record():
 
             record_process = proc
             record_device_serial = serial
+            record_log_file = rec_tmp
             return jsonify({"status": "success", "message": "Screen recording started (touches visible)"})
         except Exception as e:
+            if rec_tmp:
+                try:
+                    rec_tmp.close()
+                except Exception:
+                    pass
             try:
                 subprocess.run(
                     build_adb_cmd(serial, "shell", "settings", "put", "system", "show_touches", "0"),
@@ -1056,7 +1189,7 @@ def start_record():
 
 @app.route('/api/record/stop', methods=['POST'])
 def stop_record():
-    global record_process, record_device_serial
+    global record_process, record_device_serial, record_log_file
     data = request.get_json(silent=True) or {}
     target_os = data.get('os', 'android')
     if target_os == 'ios':
@@ -1109,6 +1242,12 @@ def stop_record():
                 except Exception:
                     pass
             record_process = None
+        if record_log_file:
+            try:
+                record_log_file.close()
+            except Exception:
+                pass
+            record_log_file = None
         record_device_serial = None
 
     try:

@@ -65,7 +65,9 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentOS         = 'android';
     let searchTerm        = '';
     let activeLevelFilter = 'all';
-    let scrollTimer       = null;
+    let pendingLines      = [];
+    let renderFrameId     = null;
+    let streamReconnectTimer = null;
     let statusResetTimer  = null;
     let currentDevice     = '';
     let isUploading       = false;
@@ -311,20 +313,32 @@ document.addEventListener('DOMContentLoaded', () => {
         matchCount.classList.remove('hidden');
     }
 
-    function logToTerminal(message, type = 'sys', { isDeviceLog = false } = {}) {
+    function flushPendingLines() {
+        renderFrameId = null;
+        if (!pendingLines.length) return;
+
         const isNearBottom = (terminalOutput.scrollHeight - terminalOutput.scrollTop - terminalOutput.clientHeight) < 40;
+        const batch = pendingLines;
+        pendingLines = [];
 
-        const div = document.createElement('div');
-        div.className = `log-line ${type}`;
-        div.dataset.level = type;
-        div.setAttribute('data-raw', message);
-        if (!matchesLevelFilter(type)) {
-            div.classList.add('hidden-filter');
+        const toRender = batch.length > MAX_TERMINAL_LINES
+            ? batch.slice(batch.length - MAX_TERMINAL_LINES)
+            : batch;
+
+        const frag = document.createDocumentFragment();
+        for (const { message, type } of toRender) {
+            const div = document.createElement('div');
+            div.className = `log-line ${type}`;
+            div.dataset.level = type;
+            div.setAttribute('data-raw', message);
+            if (!matchesLevelFilter(type)) {
+                div.classList.add('hidden-filter');
+            }
+            const innerContent = highlightText(message, searchTerm);
+            div.innerHTML = `<span class="${type}">${innerContent}</span>`;
+            frag.appendChild(div);
         }
-
-        const innerContent = highlightText(message, searchTerm);
-        div.innerHTML = `<span class="${type}">${innerContent}</span>`;
-        terminalOutput.appendChild(div);
+        terminalOutput.appendChild(frag);
 
         // Keep DOM lean: max 800 lines
         while (terminalOutput.children.length > MAX_TERMINAL_LINES) {
@@ -337,18 +351,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Smart auto-scroll: only scroll if user was already at/near the bottom
-        if (isNearBottom && !scrollTimer) {
-            scrollTimer = requestAnimationFrame(() => {
-                terminalOutput.scrollTop = terminalOutput.scrollHeight;
-                scrollTimer = null;
-            });
+        if (isNearBottom) {
+            terminalOutput.scrollTop = terminalOutput.scrollHeight;
         }
+    }
 
+    function logToTerminal(message, type = 'sys', { isDeviceLog = false } = {}) {
         if (isDeviceLog) {
             logBuffer.push(message);
-            if (logBuffer.length > MAX_LOG_BUFFER) {
-                logBuffer.shift();
+            if (logBuffer.length > MAX_LOG_BUFFER + 2000) {
+                logBuffer.splice(0, logBuffer.length - MAX_LOG_BUFFER);
             }
+        }
+
+        pendingLines.push({ message, type });
+        if (!renderFrameId) {
+            renderFrameId = requestAnimationFrame(flushPendingLines);
         }
     }
 
@@ -420,6 +438,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Clear terminal button ────────────────────────
     btnClearTerm.addEventListener('click', () => {
+        pendingLines = [];
+        if (renderFrameId) {
+            cancelAnimationFrame(renderFrameId);
+            renderFrameId = null;
+        }
         terminalOutput.innerHTML = '';
         logBuffer = [];
         updateLineCount();
@@ -522,6 +545,81 @@ echo "Saved to ${filename}"
         }
     });
 
+    function clearStreamReconnect() {
+        if (streamReconnectTimer) {
+            clearTimeout(streamReconnectTimer);
+            streamReconnectTimer = null;
+        }
+    }
+
+    function connectLogStream(retryCount = 0) {
+        clearStreamReconnect();
+        if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+        }
+        eventSource = new EventSource('/api/stream');
+        eventSource.onmessage = (event) => {
+            if (!event.data) return;
+            retryCount = 0;
+            if (event.data.startsWith('[SYS]')) {
+                const sysMsg = event.data.slice(6);
+                logToTerminal(sysMsg, 'sys');
+                if (sysMsg.includes('Log process ended') && isRecording) {
+                    isRecording = false;
+                    if (eventSource) { eventSource.close(); eventSource = null; }
+                    resetUI();
+                    showToast('Device log stream ended.', 'warn', 4000);
+                }
+            } else {
+                logToTerminal(event.data, parseLogLine(event.data), { isDeviceLog: true });
+            }
+        };
+        eventSource.onerror = async () => {
+            if (eventSource) { eventSource.close(); eventSource = null; }
+            if (!isRecording) return;
+
+            try {
+                const { data } = await apiFetch('/api/status');
+                if (!isRecording) return;
+
+                if (data && data.logging === true) {
+                    if (retryCount === 0) {
+                        logToTerminal('[Live view disconnected — server is still capturing to disk; reconnecting...]', 'sys');
+                    }
+                    const delay = Math.min(1000 * (retryCount + 1), 5000);
+                    streamReconnectTimer = setTimeout(() => {
+                        if (isRecording) connectLogStream(retryCount + 1);
+                    }, delay);
+                    return;
+                }
+                if (data && data.logging === false) {
+                    isRecording = false;
+                    resetUI();
+                    showToast('Log capture ended on server.', 'warn', 4000);
+                    return;
+                }
+            } catch (e) {
+                if (!isRecording) return;
+            }
+
+            if (retryCount < 5) {
+                if (retryCount === 0) {
+                    logToTerminal('[Stream disconnected — attempting reconnect...]', 'sys');
+                }
+                const delay = Math.min(1000 * (retryCount + 1), 5000);
+                streamReconnectTimer = setTimeout(() => {
+                    if (isRecording) connectLogStream(retryCount + 1);
+                }, delay);
+            } else {
+                isRecording = false;
+                logToTerminal('[Stream disconnected]', 'sys');
+                resetUI();
+                showToast('Lost connection to log stream.', 'warn', 4000);
+            }
+        };
+    }
+
     // ── Start logging API ────────────────────────────
     btnStart.addEventListener('click', async () => {
         const filename = getCleanFilename();
@@ -564,33 +662,7 @@ echo "Saved to ${filename}"
                 showToast('Recording started — reproduce your bug now!', 'info', 5000);
 
                 logBuffer = [];
-
-                if (eventSource) eventSource.close();
-                eventSource = new EventSource('/api/stream');
-                eventSource.onmessage = (event) => {
-                    if (!event.data) return;
-                    if (event.data.startsWith('[SYS]')) {
-                        const sysMsg = event.data.slice(6);
-                        logToTerminal(sysMsg, 'sys');
-                        if (sysMsg.includes('Log process ended') && isRecording) {
-                            isRecording = false;
-                            if (eventSource) { eventSource.close(); eventSource = null; }
-                            resetUI();
-                            showToast('Device log stream ended unexpectedly.', 'warn', 4000);
-                        }
-                    } else {
-                        logToTerminal(event.data, parseLogLine(event.data), { isDeviceLog: true });
-                    }
-                };
-                eventSource.onerror = () => {
-                    if (eventSource) { eventSource.close(); eventSource = null; }
-                    if (isRecording) {
-                        isRecording = false;
-                        logToTerminal('[Stream disconnected]', 'sys');
-                        resetUI();
-                        showToast('Log stream disconnected.', 'warn');
-                    }
-                };
+                connectLogStream();
             } else {
                 logToTerminal(`Start Error: ${data.message}`, 'error');
                 showToast(`Failed to start: ${data.message}`, 'error');
@@ -610,6 +682,7 @@ echo "Saved to ${filename}"
         const filename = getCleanFilename();
         isRecording = false;
 
+        clearStreamReconnect();
         if (eventSource) { eventSource.close(); eventSource = null; }
 
         logToTerminal('^C', 'sys');
@@ -662,6 +735,8 @@ echo "Saved to ${filename}"
     // Ctrl+C shortcut
     document.addEventListener('keydown', (e) => {
         if (e.ctrlKey && (e.key === 'c' || e.key === 'C') && isRecording) {
+            const activeTag = document.activeElement ? document.activeElement.tagName : '';
+            if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
             if (!window.getSelection().toString()) {
                 e.preventDefault();
                 stopLogging();
@@ -1419,6 +1494,36 @@ echo "Saved to ${filename}"
             meminfoStatusText.textContent = 'Ready.';
         });
     }
+
+    // ── Sync active server capture state on load ─────
+    async function syncServerStatus() {
+        try {
+            const { data } = await apiFetch('/api/status');
+            if (!data || data.status !== 'ok') return;
+            if (data.logging && !isRecording) {
+                isRecording = true;
+                btnStart.disabled = true;
+                btnClear.disabled = true;
+                btnStop.disabled = false;
+                setStepDone(stepStart);
+                setStepActive(stepStop);
+                setStepDisabled(stepClear);
+                recordingBar.classList.remove('hidden');
+                setStatus('recording', 'Recording');
+                logToTerminal('[Resumed active log capture session from server]', 'sys');
+                connectLogStream();
+            }
+            if (data.recording && !isScreenRecording) {
+                isScreenRecording = true;
+                btnRecordStart.classList.add('hidden');
+                btnRecordStop.classList.remove('hidden');
+                btnRecordStop.disabled = false;
+            }
+        } catch (e) {
+            // Ignore on initial load if server isn't reachable yet
+        }
+    }
+    syncServerStatus();
 
     // ── Heartbeat & Auto-Shutdown on Window Close ────
     function sendHeartbeat() {

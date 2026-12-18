@@ -1,8 +1,11 @@
+import io
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -167,11 +170,16 @@ class OmniLogServerTests(unittest.TestCase):
 
         dead_proc = MagicMock()
         dead_proc.poll.return_value = 1
-        dead_proc.communicate.return_value = ("", "screenrecord unsupported")
+
+        def fake_dead_popen(cmd, **kwargs):
+            if kwargs.get("stderr") is not None:
+                kwargs["stderr"].write("screenrecord unsupported\n")
+                kwargs["stderr"].flush()
+            return dead_proc
 
         with patch("server.check_adb_status", return_value=None):
             with patch("server.subprocess.run", side_effect=fake_run):
-                with patch("server.subprocess.Popen", return_value=dead_proc):
+                with patch("server.subprocess.Popen", side_effect=fake_dead_popen):
                     with patch("server.time.sleep", return_value=None):
                         res = self.client.post("/api/record/start", json={"os": "android"})
                         self.assertEqual(res.status_code, 400)
@@ -318,6 +326,139 @@ class OmniLogServerTests(unittest.TestCase):
                 res.close()
         finally:
             os.chdir(orig_cwd)
+
+    def test_log_reader_auto_reconnects_on_unexpected_exit(self):
+        stop_event = threading.Event()
+        sub_q = queue.Queue()
+        log_path = os.path.join(self.tmpdir.name, "reconnect.txt")
+        fh = open(log_path, "w", encoding="utf-8")
+
+        proc1 = MagicMock()
+        proc1.stdout = io.StringIO("12-18 10:00:00.000  1  1 I Test: first\n")
+        proc1.poll.return_value = 1
+        proc1.wait.return_value = 1
+
+        class _StoppingStdout:
+            def __init__(self):
+                self._calls = 0
+
+            def readline(self):
+                self._calls += 1
+                if self._calls == 1:
+                    return "12-18 10:00:01.000  1  1 I Test: second\n"
+                stop_event.set()
+                return ""
+
+        proc2 = MagicMock()
+        proc2.stdout = _StoppingStdout()
+        proc2.poll.return_value = 0
+
+        # Simulate proc1 running for 1.0s (>= 0.5s threshold) before hitting EOF
+        mono_values = iter([100.0, 100.1, 100.2, 101.0, 101.1, 101.2, 101.3, 101.4])
+
+        def fake_monotonic():
+            return next(mono_values, 102.0)
+
+        with server.log_subscribers_lock:
+            server.log_subscribers.append(sub_q)
+        try:
+            with patch("server.time.monotonic", side_effect=fake_monotonic):
+                with patch("server.subprocess.Popen", return_value=proc2) as mock_popen:
+                    with patch.object(stop_event, "wait", return_value=False):
+                        server.log_reader_worker(
+                            proc1,
+                            fh,
+                            stop_event,
+                            reconnect_cmd=["adb", "logcat", "-v", "threadtime", "-T", "1"],
+                        )
+                    mock_popen.assert_called_once()
+        finally:
+            with server.log_subscribers_lock:
+                if sub_q in server.log_subscribers:
+                    server.log_subscribers.remove(sub_q)
+
+        with open(log_path, encoding="utf-8") as rf:
+            content = rf.read()
+        self.assertIn("Test: first", content)
+        self.assertIn("Test: second", content)
+
+        items = []
+        while not sub_q.empty():
+            items.append(sub_q.get_nowait())
+        self.assertIn("12-18 10:00:00.000  1  1 I Test: first", items)
+        self.assertTrue(any("Reconnected log stream" in str(x) for x in items if x))
+        self.assertIn("12-18 10:00:01.000  1  1 I Test: second", items)
+        self.assertIsNone(items[-1])
+
+    def test_log_reader_does_not_reconnect_when_stopped(self):
+        stop_event = threading.Event()
+        log_path = os.path.join(self.tmpdir.name, "stopped.txt")
+        fh = open(log_path, "w", encoding="utf-8")
+
+        class _StopOnReadStdout:
+            def __init__(self):
+                self._done = False
+
+            def readline(self):
+                if not self._done:
+                    self._done = True
+                    return "12-18 10:00:00.000  1  1 I Test: one\n"
+                stop_event.set()
+                return ""
+
+        proc = MagicMock()
+        proc.stdout = _StopOnReadStdout()
+        proc.poll.return_value = 0
+
+        with patch("server.subprocess.Popen") as mock_popen:
+            server.log_reader_worker(
+                proc,
+                fh,
+                stop_event,
+                reconnect_cmd=["adb", "logcat", "-v", "threadtime", "-T", "1"],
+            )
+            mock_popen.assert_not_called()
+
+        with open(log_path, encoding="utf-8") as rf:
+            self.assertIn("Test: one", rf.read())
+
+    def test_start_record_uses_temp_file_not_pipe(self):
+        live_proc = MagicMock()
+        live_proc.poll.return_value = None
+        captured_kwargs = {}
+
+        def fake_popen(cmd, **kwargs):
+            captured_kwargs.update(kwargs)
+            return live_proc
+
+        def fake_run(cmd, **kwargs):
+            m = MagicMock()
+            m.returncode = 0
+            m.stdout = ""
+            m.stderr = ""
+            return m
+
+        with server.record_state_lock:
+            server.record_process = None
+            server.record_device_serial = None
+            server.record_log_file = None
+
+        try:
+            with patch("server.check_adb_status", return_value=None):
+                with patch("server.subprocess.run", side_effect=fake_run):
+                    with patch("server.subprocess.Popen", side_effect=fake_popen):
+                        with patch("server.time.sleep", return_value=None):
+                            res = self.client.post("/api/record/start", json={"os": "android"})
+                            self.assertEqual(res.status_code, 200)
+                            self.assertNotEqual(captured_kwargs.get("stdout"), subprocess.PIPE)
+                            self.assertNotEqual(captured_kwargs.get("stderr"), subprocess.PIPE)
+        finally:
+            with server.record_state_lock:
+                server.record_process = None
+                server.record_device_serial = None
+                if server.record_log_file:
+                    server.record_log_file.close()
+                    server.record_log_file = None
 
 
 if __name__ == "__main__":
